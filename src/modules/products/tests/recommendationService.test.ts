@@ -273,6 +273,21 @@ describe('RecommendationService', () => {
     expect(blockRepo.getBlockedUserIds).toHaveBeenCalledTimes(1);
   });
 
+  it('reads a product they liked and also bought only once on page 1', async () => {
+    // They liked p3, then bought it (it was 1 of a few, so still listed).
+    const { service, productService } = setUp(shop(), {
+      liked: ['p3'],
+      bought: ['p3'],
+    });
+
+    await service.getRecommendedPage('newbie', { limit: 20 });
+
+    // Read once to build their taste, not once as a like and again as a
+    // purchase.
+    expect(productService.getProductById).toHaveBeenCalledTimes(1);
+    expect(productService.getProductById).toHaveBeenCalledWith('p3');
+  });
+
   it('drops an item that sold, or whose seller or charity was blocked, after page 1', async () => {
     const blocked: string[] = [];
     const blockedCharities: string[] = [];

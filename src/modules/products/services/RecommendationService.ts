@@ -210,13 +210,16 @@ export class RecommendationService {
       ],
     );
 
-    // likedIds come newest first, and loadProducts keeps that order, which
-    // buildTasteProfile needs so newer likes count more.
-    const [liked, bought] = await Promise.all([
-      this.loadProducts(likedIds),
-      this.loadProducts(boughtIds),
-    ]);
-    const profile = buildTasteProfile(liked, bought, userId);
+    // A product they liked and then bought is in both lists, so each product
+    // is read once and shared. likedIds come newest first, and pick keeps
+    // that order, which buildTasteProfile needs so newer likes count more.
+    const loaded = new Map(
+      (await this.loadProducts([...new Set([...likedIds, ...boughtIds])])).map(
+        (product) => [product.id, product],
+      ),
+    );
+    const pick = (ids: string[]) => ids.flatMap((id) => loaded.get(id) ?? []);
+    const profile = buildTasteProfile(pick(likedIds), pick(boughtIds), userId);
 
     const alreadyLikedOrBought = new Set([...likedIds, ...boughtIds]);
     const allowed = candidates.filter(
