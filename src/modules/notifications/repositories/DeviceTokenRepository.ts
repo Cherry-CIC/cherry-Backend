@@ -33,10 +33,12 @@ export class DeviceTokenRepository {
 
   async remove(userId: string, token: string): Promise<boolean> {
     const ref = this.db.collection(this.collectionName).doc(this.getDocumentId(token));
-    const snapshot = await ref.get();
-    if (!snapshot.exists || snapshot.data()?.userId !== userId) return false;
-    await ref.delete();
-    return true;
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists || snapshot.data()?.userId !== userId) return false;
+      transaction.delete(ref);
+      return true;
+    });
   }
 
   async getByUserId(userId: string): Promise<DeviceToken[]> {

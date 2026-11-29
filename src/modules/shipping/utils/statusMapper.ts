@@ -5,6 +5,11 @@ export const isShipmentCollectedByCustomer = (
 ): boolean =>
   statusMessage?.trim().toLowerCase().includes('shipment collected by customer') ?? false;
 
+export const isShipmentAwaitingCustomerPickup = (
+  statusMessage?: string | null,
+): boolean =>
+  statusMessage?.trim().toLowerCase().includes('awaiting customer pickup') ?? false;
+
 export const mapSendcloudStatusToShipmentStatus = (
   statusMessage?: string | null
 ): Shipment['status'] => {

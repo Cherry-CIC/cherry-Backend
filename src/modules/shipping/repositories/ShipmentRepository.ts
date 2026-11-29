@@ -127,6 +127,12 @@ export class ShipmentRepository {
         shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
           ? { collectedAt: sendcloudTime ?? new Date() }
           : {};
+      if (
+        current.get('pickupStatus') === 'collected' &&
+        shipmentUpdates.pickupStatus === 'awaiting_collection'
+      ) {
+        return false;
+      }
       tx.update(shipmentRef, {
         ...Object.fromEntries(Object.entries(shipmentUpdates).filter(([, value]) => value !== undefined)),
         ...deliveredAtUpdate,

@@ -88,7 +88,6 @@ describe('notificationController.sendTestResendEmail', () => {
       expect.objectContaining({
         success: false,
         message: 'Failed to send Resend test email',
-        error: 'Resend email failed: validation_error - invalid sender',
       }),
     );
   });

@@ -12,6 +12,8 @@ export interface CreateNotificationInput {
   dedupeKey?: string;
 }
 
+export type PushDeliveryStatus = 'pending' | 'sending' | 'sent';
+
 export class NotificationRepository {
   constructor(private readonly db = firestore) {}
 
@@ -23,7 +25,12 @@ export class NotificationRepository {
         )
       : this.db.collection('notifications').doc();
     const createdAt = new Date();
-    const document = { ...notificationInput, readAt: null, createdAt };
+    const document = {
+      ...notificationInput,
+      readAt: null,
+      createdAt,
+      pushDeliveryStatus: 'pending' as PushDeliveryStatus,
+    };
     if (dedupeKey) {
       try {
         await ref.create(document);
@@ -93,8 +100,43 @@ export class NotificationRepository {
     const snapshot = await this.db.collection('notifications')
       .where('userId', '==', userId)
       .where('readAt', '==', null)
+      .count()
       .get();
-    return snapshot.size;
+    return snapshot.data().count;
+  }
+
+  async claimPushDelivery(notificationId: string): Promise<boolean> {
+    const ref = this.db.collection('notifications').doc(notificationId);
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) return false;
+      const data = snapshot.data() ?? {};
+      if (data.pushDeliveryStatus === 'sent') return false;
+
+      const claimedAt = data.pushDeliveryClaimedAt?.toDate?.() as Date | undefined;
+      const claimIsFresh = claimedAt && Date.now() - claimedAt.getTime() < 5 * 60 * 1000;
+      if (data.pushDeliveryStatus === 'sending' && claimIsFresh) return false;
+
+      transaction.update(ref, {
+        pushDeliveryStatus: 'sending',
+        pushDeliveryClaimedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+  }
+
+  async completePushDelivery(notificationId: string): Promise<void> {
+    await this.db.collection('notifications').doc(notificationId).update({
+      pushDeliveryStatus: 'sent',
+      pushDeliveryClaimedAt: FieldValue.delete(),
+    });
+  }
+
+  async resetPushDelivery(notificationId: string): Promise<void> {
+    await this.db.collection('notifications').doc(notificationId).update({
+      pushDeliveryStatus: 'pending',
+      pushDeliveryClaimedAt: FieldValue.delete(),
+    });
   }
 
   private map(id: string, data: FirebaseFirestore.DocumentData): Notification {
