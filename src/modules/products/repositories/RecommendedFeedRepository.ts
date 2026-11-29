@@ -41,11 +41,19 @@ export class RecommendedFeedRepository {
     });
   }
 
-  // Null if there's no saved order for this user and feed.
+  // Null if there's no saved order for this user and feed. A damaged doc
+  // (ids missing, not a list, or holding something other than an id) counts
+  // as none too, so the feed answers "Feed expired" and the app reloads
+  // page 1, instead of a 500 on every retry.
   async get(userId: string, feedId: string): Promise<SavedFeed | null> {
     const snapshot = await this.doc(userId, feedId).get();
     const data = snapshot.data();
-    if (!data || !(data.savedAt instanceof Timestamp)) {
+    if (
+      !data ||
+      !(data.savedAt instanceof Timestamp) ||
+      !Array.isArray(data.ids) ||
+      !data.ids.every((id: unknown) => typeof id === 'string' && id !== '')
+    ) {
       return null;
     }
     return { ids: data.ids, savedAt: data.savedAt.toDate() };

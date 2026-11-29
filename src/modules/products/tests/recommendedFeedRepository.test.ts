@@ -18,6 +18,10 @@ jest.mock('../../../shared/config/firebaseConfig', () => ({
 }));
 
 import { RecommendedFeedRepository } from '../repositories/RecommendedFeedRepository';
+import {
+  encodeCursor,
+  RecommendationService,
+} from '../services/RecommendationService';
 
 const savedAt = new Date('2026-11-29T12:00:00Z');
 const expiresAt = new Date('2026-11-29T13:00:00Z');
@@ -72,5 +76,61 @@ describe('RecommendedFeedRepository', () => {
 
     expect(await repo.get('user-1', feedId)).toBeNull();
     expect(await repo.get('user-1', 'another-feed')).toBeNull();
+  });
+
+  // Only the server writes these docs, but a damaged one (a bad migration,
+  // a hand edit) shouldn't give a 500 on every retry of that bookmark.
+  // Returning nothing makes the feed answer "Feed expired" (410), and the
+  // app loads page 1 again.
+  it.each([
+    ['no ids', {}],
+    ['ids that are not a list', { ids: 'p1,p2' }],
+    ['a null among the ids', { ids: ['p1', null, 'p3'] }],
+  ])('returns nothing for a doc with %s', async (_what, fields) => {
+    const repo = new RecommendedFeedRepository();
+    mockDocs.set(`recommended_feeds/user-1_${feedId}`, {
+      userId: 'user-1',
+      savedAt: Timestamp.fromDate(savedAt),
+      expiresAt: Timestamp.fromDate(expiresAt),
+      ...fields,
+    });
+
+    expect(await repo.get('user-1', feedId)).toBeNull();
+  });
+
+  it('a later page from a doc with no ids says the feed expired', async () => {
+    mockDocs.set(`recommended_feeds/user-1_${feedId}`, {
+      userId: 'user-1',
+      savedAt: Timestamp.fromDate(savedAt),
+      expiresAt: Timestamp.fromDate(expiresAt),
+    });
+    // The real repository on the fake Firestore, and just enough of the rest
+    // for a later page. A minute after page 1, so it isn't too old.
+    const productService = {
+      // Like Firestore's doc(), it can't look up a missing id.
+      getProductById: jest.fn(async (id: unknown) => {
+        if (typeof id !== 'string' || !id) {
+          throw new Error('documentPath must be a non-empty string');
+        }
+        return null;
+      }),
+      enrichProductsWithDetails: jest.fn(async (items: unknown[]) => items),
+    };
+    const service = new RecommendationService(
+      productService as any,
+      { getLikedProductIds: jest.fn(), getLikedProductIdsAmong: jest.fn() },
+      { getPurchasedProductIds: jest.fn(async () => []) },
+      { getBlockedUserIds: jest.fn(async () => new Set<string>()) },
+      { getBlockedCharityIds: jest.fn(async () => new Set<string>()) },
+      new RecommendedFeedRepository(),
+      () => new Date(savedAt.getTime() + 60 * 1000),
+    );
+
+    await expect(
+      service.getRecommendedPage('user-1', {
+        limit: 10,
+        cursor: encodeCursor(10, feedId),
+      }),
+    ).rejects.toThrow('Feed expired');
   });
 });
