@@ -39,6 +39,25 @@ export class DeviceTokenRepository {
     return true;
   }
 
+  async getByUserId(userId: string): Promise<DeviceToken[]> {
+    const snapshot = await this.db
+      .collection(this.collectionName)
+      .where('userId', '==', userId)
+      .get();
+
+    return snapshot.docs.map((doc) => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        userId: data.userId,
+        token: data.token,
+        platform: data.platform,
+        createdAt: this.toDate(data.createdAt) ?? new Date(0),
+        updatedAt: this.toDate(data.updatedAt) ?? new Date(0),
+      } as DeviceToken;
+    });
+  }
+
   private getDocumentId(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }
