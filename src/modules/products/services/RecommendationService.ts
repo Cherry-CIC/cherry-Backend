@@ -134,16 +134,20 @@ export class RecommendationService {
         const products = ids.map((id) => byId.get(id) as Product);
         return mayHaveOlderLikes ? this.dropLiked(userId, products) : products;
       });
-      // Saved before answering, so the next page can find it.
       const savedAt = this.now();
-      await Promise.all([
-        this.feedRepo.save(userId, cursor.feedId, {
-          ids: feed,
-          savedAt,
-          expiresAt: new Date(savedAt.getTime() + MAX_FEED_AGE_MS),
-        }),
-        this.deleteSomeExpiredFeeds(savedAt),
-      ]);
+      const writes = [this.deleteSomeExpiredFeeds(savedAt)];
+      // Saved before answering, so the next page can find it. A feed that
+      // fits on one page has no next page, so nothing is saved for it.
+      if (page.next < feed.length) {
+        writes.push(
+          this.feedRepo.save(userId, cursor.feedId, {
+            ids: feed,
+            savedAt,
+            expiresAt: new Date(savedAt.getTime() + MAX_FEED_AGE_MS),
+          }),
+        );
+      }
+      await Promise.all(writes);
     }
 
     const items = await this.productService.enrichProductsWithDetails(

@@ -467,6 +467,18 @@ describe('RecommendationService', () => {
     });
   });
 
+  it("doesn't save a feed that fits on one page", async () => {
+    const { service, feedRepo } = setUp(shop(5));
+
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
+
+    // No next page, so nobody could read it back.
+    expect(pageOne.nextCursor).toBeNull();
+    expect(feedRepo.save).not.toHaveBeenCalled();
+    // The tidying up still runs.
+    expect(feedRepo.deleteExpired).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the saved order on a later page, without saving it again', async () => {
     const { service, feedRepo } = setUp(shop());
     const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
