@@ -1,0 +1,51 @@
+import { createHash } from 'crypto';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { firestore } from '../../../shared/config/firebaseConfig';
+import { DevicePlatform, DeviceToken } from '../model/DeviceToken';
+
+export class DeviceTokenRepository {
+  private readonly db = firestore;
+  private readonly collectionName = 'notification_device_tokens';
+
+  async register(userId: string, token: string, platform: DevicePlatform): Promise<DeviceToken> {
+    const id = this.getDocumentId(token);
+    const ref = this.db.collection(this.collectionName).doc(id);
+    const existing = await ref.get();
+    const now = new Date();
+
+    await ref.set({
+      userId,
+      token,
+      platform,
+      ...(existing.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return {
+      id,
+      userId,
+      token,
+      platform,
+      createdAt: this.toDate(existing.data()?.createdAt) ?? now,
+      updatedAt: now,
+    };
+  }
+
+  async remove(userId: string, token: string): Promise<boolean> {
+    const ref = this.db.collection(this.collectionName).doc(this.getDocumentId(token));
+    const snapshot = await ref.get();
+    if (!snapshot.exists || snapshot.data()?.userId !== userId) return false;
+    await ref.delete();
+    return true;
+  }
+
+  private getDocumentId(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private toDate(value: unknown): Date | undefined {
+    if (value instanceof Timestamp) return value.toDate();
+    if (value instanceof Date) return value;
+    return undefined;
+  }
+}
