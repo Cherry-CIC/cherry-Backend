@@ -1255,4 +1255,29 @@ describe('ProductService.getNewestAvailableProducts', () => {
       eligible.slice(0, 200).map((product) => product.id),
     );
   });
+
+  it('reads the charity block list once, and each product once, for 200 products', async () => {
+    // 400 listings, every 5th sold. Page 1 of Home runs this on every open,
+    // so each extra read costs on every visit.
+    const products = bigShop(400).map((product, index) =>
+      index % 5 === 4 ? sold(product) : product,
+    );
+    const { served, getPageByFilters } = fakeProductsQuery(products);
+
+    await serviceWith(getPageByFilters).getNewestAvailableProducts(
+      200,
+      'viewer-1',
+    );
+
+    // The block list is the same for the whole scan, so it's read once, and
+    // no product doc is fetched from Firestore twice. Both are checked in
+    // one go, so a failure shows both numbers.
+    const readTwice = served.filter(
+      (id, index) => served.indexOf(id) !== index,
+    );
+    expect({
+      blockListReads: charityBlockRepo.getBlockedCharityIds.mock.calls.length,
+      productsReadTwice: readTwice.length,
+    }).toEqual({ blockListReads: 1, productsReadTwice: 0 });
+  });
 });

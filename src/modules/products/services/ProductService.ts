@@ -294,21 +294,46 @@ export class ProductService {
   // The newest products /with-details would show this user (for sale, not
   // hidden, not from a charity they blocked), up to `max`. These are the
   // candidates for the recommended feed.
+  //
+  // It pages Firestore itself instead of calling getProductPage, so the
+  // block list is read once for the whole scan, and each page starts after
+  // the last doc read, so no product doc is fetched twice.
   async getNewestAvailableProducts(
     max: number,
     viewerId: string,
   ): Promise<Product[]> {
+    if (!this.charityBlockRepo) {
+      throw new Error('Charity block repository not configured');
+    }
+    const blockedCharityIds =
+      await this.charityBlockRepo.getBlockedCharityIds(viewerId);
+
+    const filterOptions = { availableOnly: true, blockedCharityIds };
     const products: Product[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.getProductPage(
-        { limit: MAX_PRODUCT_PAGE_SIZE, cursor },
-        { availableOnly: true },
-        viewerId,
+    let cursor: ProductQueryCursor | undefined;
+    while (products.length < max) {
+      const page = await this.productRepo.getPageByFilters(
+        {},
+        MAX_PRODUCT_PAGE_SIZE,
+        cursor,
       );
-      products.push(...page.items);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor && products.length < max);
+      products.push(...this.applyProductFilters(page.items, {}, filterOptions));
+      if (!page.items.length || !page.hasMore) {
+        break;
+      }
+
+      // Same position getProductPage would use: the stored Timestamp when
+      // there is one (it keeps the full precision), else the product's date.
+      const lastRead = page.items[page.items.length - 1];
+      const stored = page.cursors?.find(
+        (position) => position.id === lastRead.id,
+      )?.createdAt;
+      const createdAt = this.requireProductCreatedAt(lastRead);
+      cursor = {
+        createdAt: stored instanceof Timestamp ? stored : createdAt,
+        id: lastRead.id as string,
+      };
+    }
     return products.slice(0, max);
   }
 
