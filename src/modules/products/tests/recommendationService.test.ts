@@ -713,4 +713,125 @@ describe('RecommendationService', () => {
       ).rejects.toThrow('Invalid cursor');
     }
   });
+
+  // Adding details (category, charity, postage) costs Firestore reads, so it
+  // should run once per request, for the items on the page only. Not for
+  // the whole feed of up to 200, and not once per batch fillPage checks.
+  describe('adds details once per request, only for the items on the page', () => {
+    it('on page 1', async () => {
+      const { service, productService } = setUp(shop(30));
+
+      const pageOne = await service.getRecommendedPage('newbie', {
+        limit: 10,
+      });
+
+      const { enrichProductsWithDetails } = productService;
+      expect(enrichProductsWithDetails).toHaveBeenCalledTimes(1);
+      expect(ids(enrichProductsWithDetails.mock.calls[0][0])).toEqual(
+        Array.from({ length: 10 }, (_, index) => `p${index + 1}`),
+      );
+      // The page answers with what it gave back.
+      expect(pageOne.items).toBe(
+        await enrichProductsWithDetails.mock.results[0].value,
+      );
+    });
+
+    it('on a later page that checks 2 batches', async () => {
+      const { service, liked, productService } = setUp(shop(30));
+      const pageOne = await service.getRecommendedPage('newbie', {
+        limit: 10,
+      });
+      // p11 to p17 were liked since, so page 2 checks p11 to p20, then 7 more.
+      for (let index = 11; index <= 17; index++) liked.push(`p${index}`);
+      productService.enrichProductsWithDetails.mockClear();
+
+      const pageTwo = await service.getRecommendedPage('newbie', {
+        limit: 10,
+        cursor: pageOne.nextCursor!,
+      });
+
+      const { enrichProductsWithDetails } = productService;
+      expect(enrichProductsWithDetails).toHaveBeenCalledTimes(1);
+      expect(ids(enrichProductsWithDetails.mock.calls[0][0])).toEqual(
+        Array.from({ length: 10 }, (_, index) => `p${index + 18}`),
+      );
+      expect(pageTwo.items).toBe(
+        await enrichProductsWithDetails.mock.results[0].value,
+      );
+    });
+
+    it('on a later page that ends up empty', async () => {
+      const { service, liked, productService } = setUp(shop(30));
+      const pageOne = await service.getRecommendedPage('newbie', {
+        limit: 10,
+      });
+      // They like everything after page 1.
+      for (let index = 11; index <= 30; index++) liked.push(`p${index}`);
+      productService.enrichProductsWithDetails.mockClear();
+
+      const pageTwo = await service.getRecommendedPage('newbie', {
+        limit: 10,
+        cursor: pageOne.nextCursor!,
+      });
+
+      // Nothing to show, so no details are read. Calling it once with an
+      // empty list is fine too (it reads nothing then).
+      const { enrichProductsWithDetails } = productService;
+      expect(pageTwo.items).toEqual([]);
+      expect(enrichProductsWithDetails.mock.calls.length).toBeLessThanOrEqual(
+        1,
+      );
+      expect(
+        enrichProductsWithDetails.mock.calls.flatMap(([items]) => items),
+      ).toEqual([]);
+    });
+  });
+
+  it('page 1 for someone with over 100 likes reads only what the page needs', async () => {
+    // Same shop as "fills page 1 when it drops older likes": 100 newer likes
+    // on deleted items, then older likes on p1 and p2.
+    const newerLikes = Array.from(
+      { length: MAX_PROFILE_LIKES },
+      (_, index) => `gone-${index + 1}`,
+    );
+    const {
+      service,
+      productService,
+      likeRepo,
+      orderRepo,
+      blockRepo,
+      charityBlockRepo,
+    } = setUp(shop(), { liked: [...newerLikes, 'p1', 'p2'] });
+
+    const pageOne = await service.getRecommendedPage('buyer', { limit: 10 });
+
+    expect(ids(pageOne.items)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `p${index + 3}`),
+    );
+    // Only the newest 100 likes are read, and only those products by id.
+    expect(likeRepo.getLikedProductIds).toHaveBeenCalledTimes(1);
+    expect(likeRepo.getLikedProductIds).toHaveBeenCalledWith(
+      'buyer',
+      MAX_PROFILE_LIKES,
+    );
+    expect(productService.getProductById.mock.calls.map(([id]) => id)).toEqual(
+      newerLikes,
+    );
+    // The older likes are checked for the page's items only: p1 to p10,
+    // then p11 and p12 to refill the 2 it dropped. Not the whole feed, and
+    // nothing twice.
+    expect(
+      likeRepo.getLikedProductIdsAmong.mock.calls.flatMap(([, ids]) => ids),
+    ).toEqual(Array.from({ length: 12 }, (_, index) => `p${index + 1}`));
+    expect(likeRepo.getLikedProductIdsAmong).toHaveBeenCalledTimes(2);
+    expect(orderRepo.getPurchasedProductIds).toHaveBeenCalledTimes(1);
+    expect(blockRepo.getBlockedUserIds).toHaveBeenCalledTimes(1);
+    // Blocked charities were already left out by the scan, so the feed
+    // doesn't read them again on page 1.
+    expect(charityBlockRepo.getBlockedCharityIds).not.toHaveBeenCalled();
+    expect(productService.enrichProductsWithDetails).toHaveBeenCalledTimes(1);
+    expect(
+      ids(productService.enrichProductsWithDetails.mock.calls[0][0]),
+    ).toEqual(ids(pageOne.items));
+  });
 });

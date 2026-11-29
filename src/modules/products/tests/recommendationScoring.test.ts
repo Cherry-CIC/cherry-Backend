@@ -292,3 +292,86 @@ describe('rankProducts with gifts', () => {
     ]).toEqual([6, 2, 2]);
   });
 });
+
+// Firestore doesn't check field types, so old, imported or hand-edited
+// listings can have odd values. One of them in the newest 200 must not break
+// Home for everyone, so each shape below is scored next to a normal listing.
+describe('rankProducts with badly shaped listings', () => {
+  const now = new Date('2026-10-21T12:00:00Z');
+  const ids = (products: Product[]) =>
+    products.map((product) => product.id).sort();
+  // Overrides that don't fit the Product type, as old data might hold.
+  // 'MISSING' leaves the field out altogether.
+  const oddProduct = (id: string, fields: Record<string, unknown>): Product => {
+    const product: Record<string, unknown> = { ...makeProduct({ id }) };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === 'MISSING') {
+        delete product[key];
+      } else {
+        product[key] = value;
+      }
+    }
+    return product as unknown as Product;
+  };
+  const shapes: [string, Record<string, unknown>][] = [
+    [
+      'null in every optional field',
+      {
+        name: null,
+        description: null,
+        categoryId: null,
+        charityId: null,
+        size: null,
+        quality: null,
+        price: null,
+        createdAt: null,
+      },
+    ],
+    [
+      'no title, category, size, price or date',
+      {
+        name: 'MISSING',
+        categoryId: 'MISSING',
+        size: 'MISSING',
+        price: 'MISSING',
+        createdAt: 'MISSING',
+      },
+    ],
+    ['its date as a string', { createdAt: '2026-10-01T00:00:00Z' }],
+    ['an invalid date', { createdAt: new Date('not a date') }],
+  ];
+  const normal = makeProduct({
+    id: 'normal',
+    name: 'Mens shirt',
+    createdAt: new Date('2026-10-20T12:00:00Z'),
+  });
+
+  it.each(shapes)('ranks a candidate with %s', (_what, fields) => {
+    // 1 like, so the feed scores items (a new user's feed skips scoring).
+    const profile = buildTasteProfile(
+      [makeProduct({ id: 'liked', name: 'Mens shirt' })],
+      [],
+      'buyer',
+    );
+    const candidates = [normal, oddProduct('odd', fields)];
+
+    // Every candidate in exactly once, and no error.
+    expect(ids(rankProducts(candidates, profile, now))).toEqual([
+      'normal',
+      'odd',
+    ]);
+  });
+
+  it.each(shapes)(
+    'builds a taste from a liked listing with %s',
+    (_what, fields) => {
+      const profile = buildTasteProfile(
+        [oddProduct('liked', fields)],
+        [],
+        'buyer',
+      );
+
+      expect(ids(rankProducts([normal], profile, now))).toEqual(['normal']);
+    },
+  );
+});

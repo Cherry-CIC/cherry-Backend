@@ -307,4 +307,67 @@ describe('productController.getRecommendedProducts', () => {
       expect.objectContaining({ success: false, message: 'Feed expired' }),
     );
   });
+
+  // Only "Feed expired" may answer 410. The app loads page 1 again on a 410,
+  // so a server error answered as 410 would make it reload over and over.
+  // The header is checked on every failure too, not just on success.
+  it.each([
+    {
+      what: 'a broken cursor',
+      thrown: new Error('Invalid cursor'),
+      status: 400,
+      body: { message: 'Invalid cursor' },
+    },
+    {
+      what: 'an expired feed',
+      thrown: new Error('Feed expired'),
+      status: 410,
+      body: { message: 'Feed expired' },
+    },
+    {
+      what: 'another error that happens to say "expired"',
+      thrown: new Error('Auth token expired'),
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Auth token expired',
+      },
+    },
+    {
+      what: 'a server error',
+      thrown: new Error('Firestore down'),
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Firestore down',
+      },
+    },
+    {
+      what: 'something thrown that is not an Error',
+      thrown: 'boom',
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Unknown error',
+      },
+    },
+  ])(
+    'answers $status for $what, and stops it being cached',
+    async ({ thrown, status, body }) => {
+      recommendationService.getRecommendedPage.mockRejectedValue(thrown);
+      const req: any = { user: { uid: 'buyer-1' }, query: {} };
+      const res = createResponse();
+
+      await getRecommendedProducts(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: false, ...body }),
+      );
+      expect(res.setHeader).toHaveBeenCalledWith(
+        'Cache-Control',
+        'private, no-store',
+      );
+    },
+  );
 });

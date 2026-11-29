@@ -1,4 +1,6 @@
+import { Timestamp } from 'firebase-admin/firestore';
 import { Product } from '../model/Product';
+import type { ProductQueryCursor } from '../repositories/ProductRepository';
 import { ProductService } from '../services/ProductService';
 
 const createProduct = (
@@ -1078,6 +1080,10 @@ describe('ProductService.getNewestAvailableProducts', () => {
     isBlocked: jest.fn(),
     getBlockedCharityIds: jest.fn(async () => new Set(['blocked-charity'])),
   };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
   const serviceWith = (getPageByFilters: jest.Mock) =>
     new ProductService(
       { getPageByFilters } as any,
@@ -1132,4 +1138,121 @@ describe('ProductService.getNewestAvailableProducts', () => {
     );
   });
 
+  // A fake products query that pages the way Firestore does: newest first,
+  // and the higher id first when 2 products have exactly the same time (the
+  // real query orders by createdAt, then by doc id). startAfter compares the
+  // time and then the id, like Firestore. It never looks the cursor up by
+  // position, so a cursor with the wrong time or id would skip or repeat
+  // products here too. `served` lists every product id it handed out.
+  const fakeProductsQuery = (products: Product[]) => {
+    const sorted = [...products].sort(
+      (a, b) =>
+        b.createdAt!.getTime() - a.createdAt!.getTime() ||
+        (a.id! < b.id! ? 1 : a.id! > b.id! ? -1 : 0),
+    );
+    const served: string[] = [];
+    const millis = (value: Date | Timestamp) =>
+      value instanceof Timestamp ? value.toMillis() : value.getTime();
+    const getPageByFilters = jest.fn(
+      async (_filters: unknown, limit: number, cursor?: ProductQueryCursor) => {
+        const rest = cursor
+          ? sorted.filter((product) => {
+              const time = product.createdAt!.getTime();
+              const cursorTime = millis(cursor.createdAt);
+              return (
+                time < cursorTime ||
+                (time === cursorTime && product.id! < cursor.id)
+              );
+            })
+          : sorted;
+        const items = rest.slice(0, limit);
+        served.push(...items.map((product) => product.id!));
+        return {
+          items,
+          hasMore: rest.length > limit,
+          // Like the real repository: the stored Timestamp of each doc.
+          cursors: items.map((product) => ({
+            id: product.id!,
+            createdAt: Timestamp.fromDate(product.createdAt!),
+          })),
+        };
+      },
+    );
+    // What /with-details would show viewer-1, in order.
+    const eligible = sorted.filter(
+      (product) =>
+        product.status === 'active' &&
+        product.number > 0 &&
+        !product.hidden &&
+        product.charityId !== 'blocked-charity',
+    );
+    return { sorted, served, eligible, getPageByFilters };
+  };
+
+  // `count` listings, p9999 the newest. Every 3 in a row share exactly the
+  // same createdAt, so the scan's page edges keep landing inside a tie.
+  const bigShop = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      createProduct(
+        `p${9999 - index}`,
+        new Date(
+          Date.UTC(2026, 6, 13, 10) - Math.floor(index / 3) * 1000,
+        ).toISOString(),
+      ),
+    );
+  const sold = (product: Product): Product => ({
+    ...product,
+    status: 'sold',
+    number: 0,
+  });
+
+  it('returns exactly the 200 newest products for sale, across the scan pages', async () => {
+    // 400 listings: every 5th sold, one hidden and one from a blocked
+    // charity near where the first scan page of 50 ends.
+    const products = bigShop(400).map((product, index) => {
+      if (index % 5 === 4) return sold(product);
+      if (index === 48) return { ...product, hidden: true };
+      if (index === 50) return { ...product, charityId: 'blocked-charity' };
+      return product;
+    });
+    const { sorted, served, eligible, getPageByFilters } =
+      fakeProductsQuery(products);
+
+    const result = await serviceWith(
+      getPageByFilters,
+    ).getNewestAvailableProducts(200, 'viewer-1');
+
+    // The first 200 for sale, in order: none repeated, none skipped (not
+    // even inside a tie), and the feed doesn't grow past 200.
+    const resultIds = result.map((product) => product.id);
+    expect(resultIds).toEqual(
+      eligible.slice(0, 200).map((product) => product.id),
+    );
+    expect(new Set(resultIds).size).toBe(200);
+    // It stops reading once it has 200. One scan page is 50 products, so it
+    // never reads more than 50 past the 200th product for sale (reading the
+    // whole collection would go to the end of all 400).
+    const position = (id: string) =>
+      sorted.findIndex((product) => product.id === id);
+    const furthestRead = Math.max(...served.map(position));
+    expect(furthestRead).toBeLessThanOrEqual(position(resultIds[199]!) + 50);
+  });
+
+  it('stops at exactly 200, even when a run of sold items makes one scan page short', async () => {
+    // 500 listings, 260 sold in a row. The scan reads at most 250 products
+    // for one page, so one page comes back with only 10 items, and the
+    // pages no longer add up to a round 200.
+    const products = bigShop(500).map((product, index) =>
+      index >= 60 && index < 320 ? sold(product) : product,
+    );
+    const { eligible, getPageByFilters } = fakeProductsQuery(products);
+
+    const result = await serviceWith(
+      getPageByFilters,
+    ).getNewestAvailableProducts(200, 'viewer-1');
+
+    expect(result.map((product) => product.id)).toEqual(
+      eligible.slice(0, 200).map((product) => product.id),
+    );
+  });
 });
