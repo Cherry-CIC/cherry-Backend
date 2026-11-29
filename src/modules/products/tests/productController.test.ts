@@ -271,6 +271,10 @@ describe('productController.getRecommendedProducts', () => {
 
     await getRecommendedProducts(req, res);
 
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, no-store',
+    );
     expect(recommendationService.getRecommendedPage).toHaveBeenCalledWith(
       'buyer-1',
       { limit: 20 },

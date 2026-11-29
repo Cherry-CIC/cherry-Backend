@@ -229,6 +229,8 @@ export const getRecommendedProducts = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
+  // This user's own feed, so browsers and proxies mustn't store it.
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const recommendationService = ServiceFactory.getRecommendationService();
     const user = (req as any).user;
