@@ -176,6 +176,14 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
   };
 };
 
+const mapSaleForSeller = (order: Order, shipment?: Shipment | null) => {
+  const mappedOrder = mapOrderForClient(order, shipment);
+  const { email: _buyerEmail, shipping, ...sellerOrder } = mappedOrder;
+  const { telephone: _buyerTelephone, ...sellerShipping } = shipping;
+
+  return { ...sellerOrder, shipping: sellerShipping };
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -385,7 +393,7 @@ export const getMyOrders = async (
       orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
     );
     const enrichedOrders = orders.map((order, index) =>
-      mapOrderForClient(order, shipments[index]),
+      mapSaleForSeller(order, shipments[index]),
     );
 
     ResponseHandler.success(
@@ -494,7 +502,7 @@ export const getMySaleById = async (
 
     ResponseHandler.success(
       res,
-      { order: mapOrderForClient(order, shipment) },
+      { order: mapSaleForSeller(order, shipment) },
       'Sale fetched successfully',
     );
   } catch (err) {
