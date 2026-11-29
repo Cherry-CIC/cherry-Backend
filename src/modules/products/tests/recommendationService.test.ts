@@ -4,10 +4,10 @@ import { ProductService } from '../services/ProductService';
 import {
   decodeCursor,
   encodeCursor,
+  EXPIRED_FEEDS_PER_SWEEP,
   MAX_CANDIDATES,
   MAX_FEED_AGE_MS,
   MAX_PROFILE_LIKES,
-  MAX_SAVED_FEEDS,
   RecommendationService,
 } from '../services/RecommendationService';
 
@@ -38,8 +38,15 @@ const makeProduct = (
 
 const ids = (items: Product[]) => items.map((item) => item.id);
 
+interface FakeSavedFeed {
+  ids: string[];
+  savedAt: Date;
+  expiresAt: Date;
+}
+
 // A small fake shop. `store` plays the part of Firestore's products, and the
-// likes, orders and blocks are plain lists.
+// likes, orders and blocks are plain lists. `savedFeeds` plays the part of
+// the recommended_feeds collection, keyed by doc id.
 const setUp = (
   products: Product[],
   options: {
@@ -94,6 +101,28 @@ const setUp = (
   const charityBlockRepo = {
     getBlockedCharityIds: jest.fn(async () => new Set(blockedCharities)),
   };
+  const savedFeeds = new Map<string, FakeSavedFeed>();
+  const feedRepo = {
+    save: jest.fn(
+      async (userId: string, feedId: string, feed: FakeSavedFeed) => {
+        savedFeeds.set(`${userId}_${feedId}`, feed);
+      },
+    ),
+    get: jest.fn(async (userId: string, feedId: string) => {
+      const feed = savedFeeds.get(`${userId}_${feedId}`);
+      return feed ? { ids: [...feed.ids], savedAt: feed.savedAt } : null;
+    }),
+    deleteExpired: jest.fn(async (at: Date, max: number) => {
+      let deleted = 0;
+      for (const [key, feed] of savedFeeds) {
+        if (deleted < max && feed.expiresAt <= at) {
+          savedFeeds.delete(key);
+          deleted++;
+        }
+      }
+      return deleted;
+    }),
+  };
 
   // The service's clock. Tests can move it forward with `later`.
   let clock = now;
@@ -101,16 +130,24 @@ const setUp = (
     clock = new Date(clock.getTime() + ms);
   };
 
-  const service = new RecommendationService(
-    productService as unknown as ProductService,
-    likeRepo,
-    orderRepo,
-    blockRepo,
-    charityBlockRepo,
-    () => clock,
-  );
+  // Another copy of the server, like a second Cloud Run instance. It shares
+  // the same Firestore (savedFeeds), but not memory.
+  const newServerCopy = () =>
+    new RecommendationService(
+      productService as unknown as ProductService,
+      likeRepo,
+      orderRepo,
+      blockRepo,
+      charityBlockRepo,
+      feedRepo,
+      () => clock,
+    );
+  const service = newServerCopy();
   return {
     service,
+    newServerCopy,
+    savedFeeds,
+    feedRepo,
     store,
     liked,
     productService,
@@ -347,7 +384,7 @@ describe('RecommendationService', () => {
   });
 
   it('says the feed expired when its saved order is gone', async () => {
-    // For example after a server restart: page 2 arrives with no page 1.
+    // For example after Firestore deleted it: page 2 arrives with no page 1.
     const { service, productService } = setUp(shop());
 
     await expect(
@@ -376,9 +413,9 @@ describe('RecommendationService', () => {
     expect(ids(phoneNext.items)).toEqual(['p21', 'p22', 'p23', 'p24', 'p25']);
   });
 
-  it('forgets a feed order an hour after its page 1', async () => {
+  it('says the feed expired an hour after its page 1, even if Firestore still has it', async () => {
     const minute = 60 * 1000;
-    const { service, later } = setUp(shop(30));
+    const { service, savedFeeds, later } = setUp(shop(30));
     const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
 
     // 59 minutes later, page 2 still works.
@@ -389,37 +426,18 @@ describe('RecommendationService', () => {
     });
     expect(pageTwo.items).toHaveLength(10);
 
-    // Past the hour (counted from page 1, not page 2), it's gone.
+    // Past the hour (counted from page 1, not page 2), it's expired. The
+    // saved order is still there, because Firestore's TTL policy can be
+    // late, so it's the age check that says no.
     later(2 * minute);
+    const { feedId } = decodeCursor(pageTwo.nextCursor!);
+    expect(savedFeeds.has(`newbie_${feedId}`)).toBe(true);
     await expect(
       service.getRecommendedPage('newbie', {
         limit: 10,
         cursor: pageTwo.nextCursor!,
       }),
     ).rejects.toThrow('Feed expired');
-  });
-
-  it("forgets a user's feed orders when they delete their account", async () => {
-    const { service } = setUp(shop());
-    const theirs = await service.getRecommendedPage('leaving', { limit: 10 });
-    const someoneElse = await service.getRecommendedPage('staying', {
-      limit: 10,
-    });
-
-    service.forgetUser('leaving');
-
-    await expect(
-      service.getRecommendedPage('leaving', {
-        limit: 10,
-        cursor: theirs.nextCursor!,
-      }),
-    ).rejects.toThrow('Feed expired');
-    // Other users keep theirs.
-    const next = await service.getRecommendedPage('staying', {
-      limit: 10,
-      cursor: someoneElse.nextCursor!,
-    });
-    expect(next.items).toHaveLength(10);
   });
 
   it("doesn't let a user page through someone else's feed", async () => {
@@ -434,22 +452,93 @@ describe('RecommendationService', () => {
     ).rejects.toThrow('Feed expired');
   });
 
-  it('drops the feed used longest ago when too many are saved', async () => {
-    const { service } = setUp(shop());
-    const pageOne = await service.getRecommendedPage('first', { limit: 20 });
+  it("saves page 1's order with the time it was made and when it expires", async () => {
+    const { service, feedRepo } = setUp(shop());
 
-    // 1,000 more users push 'first' out of the saved orders.
-    for (let user = 1; user <= MAX_SAVED_FEEDS; user++) {
-      await service.getRecommendedPage(`user-${user}`, { limit: 20 });
-    }
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
 
-    // Their feed was dropped, so page 2 says it expired.
-    await expect(
-      service.getRecommendedPage('first', {
-        limit: 20,
-        cursor: pageOne.nextCursor!,
-      }),
-    ).rejects.toThrow('Feed expired');
+    const { feedId } = decodeCursor(pageOne.nextCursor!);
+    expect(feedRepo.save).toHaveBeenCalledTimes(1);
+    expect(feedRepo.save).toHaveBeenCalledWith('newbie', feedId, {
+      // The whole order, not just page 1's items.
+      ids: Array.from({ length: 25 }, (_, index) => `p${index + 1}`),
+      savedAt: now,
+      expiresAt: new Date(now.getTime() + MAX_FEED_AGE_MS),
+    });
+  });
+
+  it('reads the saved order on a later page, without saving it again', async () => {
+    const { service, feedRepo } = setUp(shop());
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
+    feedRepo.save.mockClear();
+
+    await service.getRecommendedPage('newbie', {
+      limit: 20,
+      cursor: pageOne.nextCursor!,
+    });
+
+    const { feedId } = decodeCursor(pageOne.nextCursor!);
+    expect(feedRepo.get).toHaveBeenCalledWith('newbie', feedId);
+    expect(feedRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('page 2 works on another copy of the server, or after a restart', async () => {
+    const { service, newServerCopy } = setUp(shop());
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
+
+    const pageTwo = await newServerCopy().getRecommendedPage('newbie', {
+      limit: 20,
+      cursor: pageOne.nextCursor!,
+    });
+
+    expect(ids(pageTwo.items)).toEqual(['p21', 'p22', 'p23', 'p24', 'p25']);
+  });
+
+  it('page 1 deletes a few expired feed orders, from any user', async () => {
+    const { service, savedFeeds, feedRepo } = setUp(shop());
+    savedFeeds.set('someone-else_old', {
+      ids: ['p1'],
+      savedAt: hoursAgo(2),
+      expiresAt: hoursAgo(1),
+    });
+    savedFeeds.set('someone-else_recent', {
+      ids: ['p1'],
+      savedAt: hoursAgo(0.5),
+      expiresAt: hoursAgo(-0.5),
+    });
+
+    await service.getRecommendedPage('newbie', { limit: 20 });
+
+    expect(feedRepo.deleteExpired).toHaveBeenCalledWith(
+      now,
+      EXPIRED_FEEDS_PER_SWEEP,
+    );
+    expect(savedFeeds.has('someone-else_old')).toBe(false);
+    // Less than an hour old, so it stays.
+    expect(savedFeeds.has('someone-else_recent')).toBe(true);
+  });
+
+  it('page 1 still loads when deleting expired feed orders fails', async () => {
+    const { service, feedRepo } = setUp(shop());
+    feedRepo.deleteExpired.mockRejectedValueOnce(new Error('Firestore down'));
+    const logSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 20 });
+
+    expect(pageOne.items).toHaveLength(20);
+    expect(logSpy).toHaveBeenCalledWith(
+      'Deleting expired feed orders failed',
+      expect.objectContaining({ error: expect.any(Error) }),
+    );
+    logSpy.mockRestore();
+    // Its order was still saved, so page 2 works.
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 20,
+      cursor: pageOne.nextCursor!,
+    });
+    expect(pageTwo.items).toHaveLength(5);
   });
 
   it('rejects a broken cursor', async () => {

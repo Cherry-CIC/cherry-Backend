@@ -1,7 +1,6 @@
 const mockRevokeRefreshTokens = jest.fn();
 const mockDeleteUser = jest.fn();
 const mockDeleteAccountData = jest.fn();
-const mockForgetUser = jest.fn();
 
 jest.mock('../../../shared/config/firebaseConfig', () => ({
   admin: {
@@ -16,12 +15,6 @@ jest.mock('../repositories/UserRepository', () => ({
   UserRepository: jest.fn().mockImplementation(() => ({
     deleteAccountData: mockDeleteAccountData,
   })),
-}));
-
-jest.mock('../../products/services/ServiceFactory', () => ({
-  ServiceFactory: {
-    getRecommendationService: () => ({ forgetUser: mockForgetUser }),
-  },
 }));
 
 import { AuthService } from '../services/AuthService';
@@ -58,8 +51,6 @@ describe('AuthService.deleteAccount', () => {
       mockDeleteUser.mock.invocationCallOrder[0],
     );
     expect(mockDeleteUser).toHaveBeenCalledWith('user-1');
-    // Their temporary Home feed orders go too.
-    expect(mockForgetUser).toHaveBeenCalledWith('user-1');
     expect(result).toEqual({
       deletedUserProfiles: 1,
       deletedUnsoldProducts: 2,

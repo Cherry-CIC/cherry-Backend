@@ -1,13 +1,15 @@
 // The recommended feed (issue #57): GET /api/products/recommended.
 //
 // Page 1 reads the user's newest likes, purchases and blocks, scores the newest
-// products against their taste, and remembers the order. Later pages walk
-// through that saved order, so it stays the same until the user refreshes.
-// If the saved order is gone, a later page answers "Feed expired", and the
-// app starts again from page 1.
+// products against their taste, and saves the order in Firestore
+// (RecommendedFeedRepository). Later pages walk through that saved order, so
+// it stays the same until the user refreshes, whichever server copy answers.
+// If the saved order is gone or more than an hour old, a later page answers
+// "Feed expired", and the app starts again from page 1.
 import { randomUUID } from 'crypto';
 import { Product } from '../model/Product';
 import { ProductLikeRepository } from '../repositories/ProductLikeRepository';
+import { RecommendedFeedRepository } from '../repositories/RecommendedFeedRepository';
 import { OrderRepository } from '../../order/repositories/OrderRepository';
 import { UserBlockRepository } from '../../blocks/repositories/UserBlockRepository';
 import { CharityBlockRepository } from '../../blocks/repositories/CharityBlockRepository';
@@ -28,15 +30,16 @@ export const MAX_CANDIDATES = 200;
 // against all their likes, like later pages do.
 export const MAX_PROFILE_LIKES = 100;
 
-// How many feed orders are kept in memory at once. Each page 1 starts a new
-// one, so a user on 2 phones has 2. When it's full, the one used longest ago
-// is dropped, and its next page answers "Feed expired".
-export const MAX_SAVED_FEEDS = 1000;
-
-// How long a feed order is kept, counted from its page 1. The privacy notice
-// says the temporary feed order is kept for up to an hour. After that, its
-// next page answers "Feed expired".
+// How long a feed order can be used, counted from its page 1. The privacy
+// notice says the temporary feed order is kept for up to an hour. After that,
+// its next page answers "Feed expired".
 export const MAX_FEED_AGE_MS = 60 * 60 * 1000;
+
+// How many expired feed orders (from any user) each page 1 deletes. Firestore's
+// TTL policy deletes them too, but it can be up to a day late, so this keeps
+// them from staying long past the hour. A few each time is enough with
+// today's number of users.
+export const EXPIRED_FEEDS_PER_SWEEP = 20;
 
 // Same page sizes as /with-details.
 const DEFAULT_PAGE_SIZE = 20;
@@ -52,11 +55,6 @@ interface FilledPage {
   next: number;
 }
 
-interface SavedFeed {
-  ids: string[];
-  savedAt: number; // when its page 1 was made, in milliseconds
-}
-
 // The user's purchases and blocks, read once per later page.
 interface UserLists {
   boughtIds: Set<string>;
@@ -65,12 +63,6 @@ interface UserLists {
 }
 
 export class RecommendationService {
-  // "user id:feed id" -> that feed's sorted product ids, from its page 1.
-  // Kept in memory only and never saved. A server restart empties it, it
-  // holds at most MAX_SAVED_FEEDS feeds, and each is dropped after
-  // MAX_FEED_AGE_MS or when the user deletes their account.
-  private feeds = new Map<string, SavedFeed>();
-
   constructor(
     private productService: ProductService,
     private productLikeRepo: Pick<
@@ -83,6 +75,12 @@ export class RecommendationService {
       CharityBlockRepository,
       'getBlockedCharityIds'
     >,
+    // Each feed's sorted product ids, from its page 1. Account deletion
+    // deletes a user's saved feeds (UserRepository.deleteAccountData).
+    private feedRepo: Pick<
+      RecommendedFeedRepository,
+      'save' | 'get' | 'deleteExpired'
+    >,
     private now: () => Date = () => new Date(),
   ) {}
 
@@ -91,23 +89,26 @@ export class RecommendationService {
     query: RecommendedQuery,
   ): Promise<PaginatedResult<ProductWithDetails>> {
     const limit = normaliseLimit(query.limit);
-    this.dropOldFeeds();
 
     // No cursor means page 1 or a refresh: sort again, as a new feed with its
     // own id. Later pages walk through that feed's saved order.
     const cursor: Cursor = query.cursor
       ? decodeCursor(query.cursor)
       : { position: 0, feedId: randomUUID() };
-    const key = `${userId}:${cursor.feedId}`;
-    let saved: SavedFeed | undefined;
     let feed: string[];
     let page: FilledPage;
     if (query.cursor) {
-      saved = this.feeds.get(key);
-      // The saved order is gone, for example after a server restart or after
-      // an hour. Sorting again could repeat or skip items, so the app starts
-      // again from page 1.
-      if (!saved) {
+      // The doc id includes the user id, so another user's feed id finds
+      // nothing here.
+      const saved = await this.feedRepo.get(userId, cursor.feedId);
+      // The saved order is gone, or its page 1 was an hour ago or more.
+      // Firestore's TTL policy can delete it up to a day late, so the age is
+      // checked here too. Sorting again could repeat or skip items, so the
+      // app starts again from page 1.
+      if (
+        !saved ||
+        this.now().getTime() - saved.savedAt.getTime() >= MAX_FEED_AGE_MS
+      ) {
         throw new Error('Feed expired');
       }
       feed = saved.ids;
@@ -133,9 +134,17 @@ export class RecommendationService {
         const products = ids.map((id) => byId.get(id) as Product);
         return mayHaveOlderLikes ? this.dropLiked(userId, products) : products;
       });
-      saved = { ids: feed, savedAt: this.now().getTime() };
+      // Saved before answering, so the next page can find it.
+      const savedAt = this.now();
+      await Promise.all([
+        this.feedRepo.save(userId, cursor.feedId, {
+          ids: feed,
+          savedAt,
+          expiresAt: new Date(savedAt.getTime() + MAX_FEED_AGE_MS),
+        }),
+        this.deleteSomeExpiredFeeds(savedAt),
+      ]);
     }
-    this.saveFeed(key, saved);
 
     const items = await this.productService.enrichProductsWithDetails(
       page.products,
@@ -170,37 +179,14 @@ export class RecommendationService {
     return { products, next };
   }
 
-  // A Map keeps the order items were added. Taking this feed out and adding
-  // it back moves it to the end, so the first one is always the feed used
-  // longest ago, and that's the one dropped when there are too many.
-  private saveFeed(key: string, feed: SavedFeed): void {
-    this.feeds.delete(key);
-    this.feeds.set(key, feed);
-    if (this.feeds.size > MAX_SAVED_FEEDS) {
-      const [oldest] = this.feeds.keys();
-      this.feeds.delete(oldest);
-    }
-  }
-
-  // Drops feed orders made more than MAX_FEED_AGE_MS ago, so none is kept
-  // longer than the privacy notice says.
-  private dropOldFeeds(): void {
-    const tooOld = this.now().getTime() - MAX_FEED_AGE_MS;
-    for (const [key, saved] of this.feeds) {
-      if (saved.savedAt <= tooOld) {
-        this.feeds.delete(key);
-      }
-    }
-  }
-
-  // Drops every saved feed order for this user, when they delete their
-  // account. This only clears this server copy's memory. Another copy drops
-  // its own within MAX_FEED_AGE_MS.
-  forgetUser(userId: string): void {
-    for (const key of this.feeds.keys()) {
-      if (key.startsWith(`${userId}:`)) {
-        this.feeds.delete(key);
-      }
+  // Deletes a few feed orders that are past the hour, so they aren't kept
+  // longer than the privacy notice says. This is only tidying up, so if it
+  // fails, the error is logged and page 1 still loads.
+  private async deleteSomeExpiredFeeds(now: Date): Promise<void> {
+    try {
+      await this.feedRepo.deleteExpired(now, EXPIRED_FEEDS_PER_SWEEP);
+    } catch (error) {
+      console.error('Deleting expired feed orders failed', { error });
     }
   }
 
@@ -321,8 +307,9 @@ export interface Cursor {
   feedId: string;
 }
 
-// The shape of the ids randomUUID makes. Checking it means a feed id can't
-// contain the ":" used in the saved orders' "user id:feed id" keys.
+// The shape of the ids randomUUID makes. Checking it means a cursor can only
+// name a feed id shaped like ours, which is safe to use in a Firestore doc id
+// (no "/", which would point somewhere else).
 const FEED_ID = /^[0-9a-f-]{36}$/;
 
 export function encodeCursor(position: number, feedId: string): string {

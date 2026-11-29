@@ -8,6 +8,7 @@ import { CharityBlockRepository } from '../../blocks/repositories/CharityBlockRe
 import { OrderRepository } from '../../order/repositories/OrderRepository';
 import { UserBlockRepository } from '../../blocks/repositories/UserBlockRepository';
 import { RecommendationService } from './RecommendationService';
+import { RecommendedFeedRepository } from '../repositories/RecommendedFeedRepository';
 
 export class ServiceFactory {
     private static productService: ProductService | null = null;
@@ -36,8 +37,8 @@ export class ServiceFactory {
         return this.productService;
     }
 
-    // One shared instance, so its in-memory feed order is shared by every
-    // request.
+    // One shared instance. The saved feed orders are in Firestore, so every
+    // server copy can read them.
     static getRecommendationService(): RecommendationService {
         if (!this.recommendationService) {
             this.recommendationService = new RecommendationService(
@@ -46,6 +47,7 @@ export class ServiceFactory {
                 new OrderRepository(),
                 new UserBlockRepository(),
                 new CharityBlockRepository(),
+                new RecommendedFeedRepository(),
             );
         }
 
