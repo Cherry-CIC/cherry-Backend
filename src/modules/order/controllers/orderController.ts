@@ -430,7 +430,9 @@ export const getMySales = async (
 
     const orderRepo = new OrderRepository();
     const shipmentRepo = new ShipmentRepository();
-    const orders = await orderRepo.getOrdersBySellerId(firebaseUid);
+    const orders = (await orderRepo.getOrdersBySellerId(firebaseUid)).filter(
+      (order) => order.status !== 'pending_payment' && order.status !== 'expired',
+    );
     const shipments = await Promise.all(
       orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
     );
