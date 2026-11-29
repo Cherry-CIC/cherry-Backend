@@ -17,6 +17,11 @@ const parseLabelMode = (): SendcloudLabelMode => {
   return 'test';
 };
 
+const parsePositiveInteger = (value: string | undefined, fallback: number): number => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+
 export const sendcloudConfig = {
   mode: (process.env.SENDCLOUD_MODE || 'live').toLowerCase(),
   labelMode: parseLabelMode(),
@@ -33,6 +38,10 @@ export const sendcloudConfig = {
   enforcedCarrier: (
     process.env.SENDCLOUD_ENFORCED_CARRIER || 'inpost_gb'
   ).toLowerCase(),
+  pickupCollectionWindowHours: parsePositiveInteger(
+    process.env.PICKUP_COLLECTION_WINDOW_HOURS,
+    72,
+  ),
 };
 
 // Validate configuration

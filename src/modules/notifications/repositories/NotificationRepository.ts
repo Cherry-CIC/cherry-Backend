@@ -1,4 +1,5 @@
 import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { createHash } from 'crypto';
 import { firestore } from '../../../shared/config/firebaseConfig';
 import { Notification, NotificationType } from '../model/Notification';
 
@@ -8,16 +9,34 @@ export interface CreateNotificationInput {
   title: string;
   body: string;
   data?: Record<string, string>;
+  dedupeKey?: string;
 }
 
 export class NotificationRepository {
   constructor(private readonly db = firestore) {}
 
   async create(input: CreateNotificationInput): Promise<Notification> {
-    const ref = this.db.collection('notifications').doc();
+    const { dedupeKey, ...notificationInput } = input;
+    const ref = dedupeKey
+      ? this.db.collection('notifications').doc(
+          createHash('sha256').update(`${input.userId}:${dedupeKey}`).digest('hex'),
+        )
+      : this.db.collection('notifications').doc();
     const createdAt = new Date();
-    await ref.set({ ...input, readAt: null, createdAt });
-    return { id: ref.id, ...input, createdAt };
+    const document = { ...notificationInput, readAt: null, createdAt };
+    if (dedupeKey) {
+      try {
+        await ref.create(document);
+      } catch (error: any) {
+        if (error?.code !== 6 && error?.code !== 'already-exists') throw error;
+        const existing = await ref.get();
+        if (!existing.exists) throw error;
+        return this.map(ref.id, existing.data()!);
+      }
+    } else {
+      await ref.set(document);
+    }
+    return { id: ref.id, ...notificationInput, createdAt };
   }
 
   async listForUser(userId: string, limit: number, cursor?: string): Promise<{

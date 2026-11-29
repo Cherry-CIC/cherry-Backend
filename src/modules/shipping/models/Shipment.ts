@@ -20,6 +20,7 @@ export interface Shipment {
     | 'delivered'
     | 'exception'
     | 'cancelled';
+  pickupStatus?: 'awaiting_collection' | 'collected' | 'expired' | 'returned';
   labelUrl?: string | null;
   parcel: {
     name: string;
@@ -36,6 +37,7 @@ export interface Shipment {
   createdAt: Date;
   updatedAt: Date;
   deliveredAt?: Date;
+  collectedAt?: Date;
 }
 
 export interface SendcloudParcel {

@@ -15,6 +15,7 @@ import { requireSingleParam } from '../../../shared/utils/requestParam';
 import { DisputeRepository } from '../../../disputes/DisputeRepository';
 import { DisputeSubmissionError } from '../../../disputes/Dispute';
 import { OrderFulfillmentService } from '../services/OrderFulfillmentService';
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
 
 const getDeliveryState = (
   order: Order,
@@ -529,6 +530,7 @@ export const confirmOrderReceived = async (
       buyerConfirmedReceivedAt,
       status: 'delivered' as const,
     };
+
     const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
 
     ResponseHandler.success(
@@ -611,6 +613,14 @@ export const submitOrderDispute = async (
       buyerDisputeMessage: dispute.message,
       buyerDisputedAt: dispute.createdAt,
     };
+
+    await sendNotificationEventSafely('buyer_dispute_raised', {
+      userId: dispute.sellerId,
+      orderId: order.id,
+      productId: order.productId,
+      productName: order.productName,
+      disputeId: dispute.disputeId,
+    });
 
     ResponseHandler.success(
       res,

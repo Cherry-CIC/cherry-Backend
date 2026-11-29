@@ -1,5 +1,10 @@
 import { Shipment } from '../models/Shipment';
 
+export const isShipmentCollectedByCustomer = (
+  statusMessage?: string | null,
+): boolean =>
+  statusMessage?.trim().toLowerCase().includes('shipment collected by customer') ?? false;
+
 export const mapSendcloudStatusToShipmentStatus = (
   statusMessage?: string | null
 ): Shipment['status'] => {

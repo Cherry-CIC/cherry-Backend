@@ -14,6 +14,7 @@ import {
 } from '../../order/repositories/OrderRepository';
 import { Order } from '../../order/model/Order';
 import { OrderFulfillmentService } from '../../order/services/OrderFulfillmentService';
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
 
 export interface CreatePaymentSelection {
   productId: string;
@@ -312,6 +313,15 @@ export class PaymentService {
       { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
     );
     await this.orderRepo.markPaymentRefunded(orderId, paymentIntentId);
+    const order = await this.orderRepo.getOrderById(orderId);
+    if (order) {
+      await sendNotificationEventSafely('payment_refunded', {
+        userId: order.userId,
+        orderId,
+        productId: order.productId,
+        productName: order.productName,
+      });
+    }
   }
 
   async handleCanceledPaymentIntent(

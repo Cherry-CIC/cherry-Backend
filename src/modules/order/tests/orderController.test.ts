@@ -75,6 +75,10 @@ jest.mock('../../notifications/services/NotificationService', () => ({
   })),
 }));
 
+jest.mock('../../notifications/services/NotificationEventService', () => ({
+  sendNotificationEventSafely: jest.fn().mockResolvedValue(undefined),
+}));
+
 import {
   confirmOrderReceived,
   createOrder,
