@@ -440,6 +440,28 @@ describe('RecommendationService', () => {
     ).rejects.toThrow('Feed expired');
   });
 
+  it('a feed order is expired at exactly an hour after its page 1', async () => {
+    const { service, later } = setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+
+    // 1 millisecond before the hour, it still works.
+    later(MAX_FEED_AGE_MS - 1);
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+    expect(pageTwo.items).toHaveLength(10);
+
+    // At exactly the hour, it's expired.
+    later(1);
+    await expect(
+      service.getRecommendedPage('newbie', {
+        limit: 10,
+        cursor: pageTwo.nextCursor!,
+      }),
+    ).rejects.toThrow('Feed expired');
+  });
+
   it("doesn't let a user page through someone else's feed", async () => {
     const { service } = setUp(shop());
     const theirs = await service.getRecommendedPage('newbie', { limit: 20 });
@@ -477,6 +499,17 @@ describe('RecommendationService', () => {
     expect(feedRepo.save).not.toHaveBeenCalled();
     // The tidying up still runs.
     expect(feedRepo.deleteExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("page 1 fails if its order can't be saved", async () => {
+    const { service, feedRepo } = setUp(shop());
+    feedRepo.save.mockRejectedValueOnce(new Error('Firestore down'));
+
+    // Without the saved order, page 2 would fail, so page 1 waits for the
+    // save and fails too, instead of handing out a bookmark that can't work.
+    await expect(
+      service.getRecommendedPage('newbie', { limit: 20 }),
+    ).rejects.toThrow('Firestore down');
   });
 
   it('reads the saved order on a later page, without saving it again', async () => {
