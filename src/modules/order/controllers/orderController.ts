@@ -166,7 +166,7 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
           status: shipment.status,
           trackingNumber: shipment.trackingNumber ?? null,
           trackingUrl: shipment.trackingUrl ?? null,
-          labelUrl: shipment.labelUrl ?? null,
+          shippingLabelAvailable: Boolean(shipment.labelUrl),
           pickupPoint: shipment.pickupPoint ?? order.pickupPoint,
           deliveredAt: shipment.deliveredAt ?? null,
           createdAt: shipment.createdAt,

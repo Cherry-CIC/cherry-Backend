@@ -613,7 +613,7 @@ describe('orderController order retrieval', () => {
             expect.objectContaining({
               id: 'sale-1',
               shipment: expect.objectContaining({
-                labelUrl: 'https://labels.example/1.pdf',
+                shippingLabelAvailable: true,
               }),
             }),
           ],

@@ -48,9 +48,9 @@ const router = Router();
  *         trackingUrl:
  *           type: string
  *           nullable: true
- *         labelUrl:
- *           type: string
- *           nullable: true
+ *         shippingLabelAvailable:
+ *           type: boolean
+ *           example: true
  *         pickupPoint:
  *           type: object
  *           nullable: true
