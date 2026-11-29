@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   confirmOrderReceived,
   createOrder,
+  downloadMySaleLabel,
   getMySaleById,
   getMySales,
   getMyOrderById,
@@ -231,6 +232,7 @@ router.get('/my-sales', authMiddleware, getMySales);
  *         description: Internal server error
  */
 router.get('/my-sales/:id', authMiddleware, getMySaleById);
+router.get('/my-sales/:id/shipping-label', authMiddleware, downloadMySaleLabel);
 
 /**
  * @swagger

@@ -16,6 +16,7 @@ import { DisputeRepository } from '../../../disputes/DisputeRepository';
 import { DisputeSubmissionError } from '../../../disputes/Dispute';
 import { OrderFulfillmentService } from '../services/OrderFulfillmentService';
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import { SendcloudService } from '../../shipping/services/SendcloudService';
 
 const getDeliveryState = (
   order: Order,
@@ -501,6 +502,53 @@ export const getMySaleById = async (
     ResponseHandler.internalServerError(
       res,
       'Failed to fetch sale',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const downloadMySaleLabel = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const firebaseUid = (req as any).user?.uid;
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(res, 'User not authenticated', 'Authentication required');
+      return;
+    }
+
+    const orderId = requireSingleParam(req.params.id);
+    if (!orderId) {
+      ResponseHandler.badRequest(res, 'Order ID is required');
+      return;
+    }
+
+    const order = await new OrderRepository().getOrderById(orderId);
+    if (!order) {
+      ResponseHandler.notFound(res, 'Order not found');
+      return;
+    }
+    if (order.sellerId !== firebaseUid) {
+      ResponseHandler.forbidden(res, 'Access denied', 'You can only download labels for your own sales');
+      return;
+    }
+
+    const shipment = await new ShipmentRepository().getShipmentByOrderId(order.id);
+    if (!shipment?.labelUrl) {
+      ResponseHandler.notFound(res, 'Shipping QR code is not available yet');
+      return;
+    }
+
+    const pdf = await new SendcloudService().downloadLabelPdf(shipment.labelUrl);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="cherry-${order.id}-shipping-qr.pdf"`);
+    res.status(200).send(pdf);
+  } catch (err) {
+    console.error('Error downloading seller shipping label:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to download shipping label',
       err instanceof Error ? err.message : 'Unknown error',
     );
   }
