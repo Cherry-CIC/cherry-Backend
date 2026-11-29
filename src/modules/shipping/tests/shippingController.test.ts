@@ -9,6 +9,7 @@ const mockGetProductById = jest.fn();
 const mockGetPostageSizeById = jest.fn();
 const mockSendBuyerDeliveredEmail = jest.fn();
 const mockSendPushNotificationSafely = jest.fn();
+const mockSchedulePickupCollectionReminders = jest.fn();
 
 jest.mock('../services/CheckoutShippingService', () => ({
   CheckoutShippingService: jest.fn().mockImplementation(() => ({
@@ -50,6 +51,12 @@ jest.mock('../../notifications/services/NotificationEventService', () => ({
   sendNotificationEventSafely: mockSendPushNotificationSafely,
 }));
 
+jest.mock('../../jobs/services/PickupCollectionReminderJobService', () => ({
+  PickupCollectionReminderJobService: jest.fn().mockImplementation(() => ({
+    schedule: mockSchedulePickupCollectionReminders,
+  })),
+}));
+
 jest.mock('../../products/repositories/ProductRepository', () => ({
   ProductRepository: jest.fn().mockImplementation(() => ({
     getById: mockGetProductById,
@@ -88,6 +95,7 @@ describe('shippingController', () => {
     });
     mockGetOrderById.mockResolvedValue(null);
     mockSendPushNotificationSafely.mockResolvedValue(undefined);
+    mockSchedulePickupCollectionReminders.mockResolvedValue(undefined);
     mockGetUserById.mockResolvedValue({
       id: 'user-1',
       email: 'buyer@example.com',
@@ -338,6 +346,11 @@ describe('shippingController', () => {
     expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
       'pickup_ready_for_collection',
       expect.objectContaining({ orderId: 'order-1' }),
+    );
+    expect(mockSchedulePickupCollectionReminders).toHaveBeenCalledWith(
+      'order-1',
+      'shipment-1',
+      expect.any(Date),
     );
     expect(mockSendBuyerDeliveredEmail).not.toHaveBeenCalled();
   });

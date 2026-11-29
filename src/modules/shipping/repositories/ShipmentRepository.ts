@@ -237,6 +237,7 @@ export class ShipmentRepository {
     const updatedAt = (this.toDate(data.updatedAt) ?? data.updatedAt) as Date;
     const deliveredAt = this.toDate(data.deliveredAt);
     const collectedAt = this.toDate(data.collectedAt);
+    const collectionDeadlineAt = this.toDate(data.collectionDeadlineAt);
 
     return {
       id,
@@ -258,6 +259,7 @@ export class ShipmentRepository {
       updatedAt,
       ...(deliveredAt ? { deliveredAt } : {}),
       ...(collectedAt ? { collectedAt } : {}),
+      ...(collectionDeadlineAt ? { collectionDeadlineAt } : {}),
     };
   }
 }

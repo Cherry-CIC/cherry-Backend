@@ -10,6 +10,7 @@ export interface ScheduledJob {
   maxAttempts: number;
   dedupeKey?: string;
   leaseExpiresAt?: Date;
+  leaseToken?: string;
   lastError?: string;
   createdAt: Date;
   updatedAt: Date;

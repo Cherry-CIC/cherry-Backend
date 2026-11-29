@@ -1,7 +1,12 @@
 import { Request, Response } from 'express';
 import { ScheduledJobService } from '../services/ScheduledJobService';
+import { ScheduledJobRepository } from '../repositories/ScheduledJobRepository';
+import { createScheduledJobHandlers } from '../services/PickupCollectionReminderJobService';
 
-const scheduledJobService = new ScheduledJobService();
+const scheduledJobService = new ScheduledJobService(
+  new ScheduledJobRepository(),
+  createScheduledJobHandlers(),
+);
 
 export const runScheduledJobs = async (_req: Request, res: Response): Promise<void> => {
   try {

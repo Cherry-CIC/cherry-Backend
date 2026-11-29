@@ -18,11 +18,13 @@ import { EmailService } from '../../notifications/services/EmailService';
 import { Order } from '../../order/model/Order';
 import { Shipment } from '../models/Shipment';
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import { PickupCollectionReminderJobService } from '../../jobs/services/PickupCollectionReminderJobService';
 
 const checkoutShippingService = new CheckoutShippingService();
 const postcodeLookupService = new PostcodeLookupService();
 const userRepo = new UserRepository();
 const ENFORCED_CARRIER = sendcloudConfig.enforcedCarrier;
+const pickupCollectionReminderJobService = new PickupCollectionReminderJobService();
 
 export const saveAddress = async (
   req: Request,
@@ -240,8 +242,13 @@ export const handleSendcloudWebhook = async (
 
         const orderRepo = new OrderRepository();
         const order = await orderRepo.getOrderById(shipment.orderId);
+        const eventDate = webhookTime(timestamp) ?? new Date();
         const isPickupOrder = order?.deliveryType === 'pickup_point' || shipment.deliveryType === 'pickup_point';
         const isCollected = isPickupOrder && isShipmentCollectedByCustomer(parcel.status?.message);
+        const isPickupReady = isPickupOrder && status === 'delivered' && !isCollected;
+        const collectionDeadlineAt = isPickupReady && !shipment.collectionDeadlineAt
+          ? new Date(eventDate.getTime() + sendcloudConfig.pickupCollectionWindowHours * 60 * 60 * 1000)
+          : undefined;
         const pickupStatus = isPickupOrder && status === 'delivered'
           ? isCollected ? 'collected' : 'awaiting_collection'
           : undefined;
@@ -265,6 +272,7 @@ export const handleSendcloudWebhook = async (
           {
             status,
             pickupStatus,
+            collectionDeadlineAt,
             trackingNumber: parcel.tracking_number,
             trackingUrl: parcel.tracking_url,
           },
@@ -290,6 +298,13 @@ export const handleSendcloudWebhook = async (
               shipmentId: shipment.id,
               collectionWindowHours: sendcloudConfig.pickupCollectionWindowHours,
             });
+            if (updated && collectionDeadlineAt) {
+              await pickupCollectionReminderJobService.schedule(
+                order.id,
+                shipment.id,
+                collectionDeadlineAt,
+              );
+            }
           } else if (['out_for_delivery', 'delivered', 'exception'].includes(status)) {
             const eventByStatus: Partial<Record<Shipment['status'], 'shipment_out_for_delivery' | 'shipment_delivered' | 'shipment_exception'>> = {
               out_for_delivery: 'shipment_out_for_delivery',

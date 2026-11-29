@@ -14,6 +14,7 @@ export interface RunScheduledJobsResult {
 
 const LEASE_DURATION_MS = 5 * 60 * 1000;
 const MAX_JOBS_PER_RUN = 25;
+const LEASE_RENEWAL_INTERVAL_MS = 60 * 1000;
 
 export class ScheduledJobService {
   constructor(
@@ -39,9 +40,24 @@ export class ScheduledJobService {
       }
 
       try {
-        await handler(job.payload, job);
-        await this.repository.markCompleted(job.id);
-        result.completed += 1;
+        const renewal = setInterval(() => {
+          if (job.leaseToken) {
+            void this.repository
+              .renewLease(job.id, job.leaseToken, LEASE_DURATION_MS)
+              .catch((error) => {
+                console.error(`Failed to renew lease for scheduled job ${job.id}`, error);
+              });
+          }
+        }, LEASE_RENEWAL_INTERVAL_MS);
+        renewal.unref?.();
+        try {
+          await handler(job.payload, job);
+        } finally {
+          clearInterval(renewal);
+        }
+        if (!job.leaseToken) throw new Error('Job lease token missing');
+        const completed = await this.repository.markCompleted(job.id, job.leaseToken);
+        if (completed !== false) result.completed += 1;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const retryAt = job.attempts < job.maxAttempts

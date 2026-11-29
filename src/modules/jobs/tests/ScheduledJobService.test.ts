@@ -14,6 +14,7 @@ const job = (overrides: Partial<ScheduledJob> = {}): ScheduledJob => ({
   runAt: new Date(),
   attempts: 1,
   maxAttempts: 3,
+  leaseToken: 'lease-1',
   createdAt: new Date(),
   updatedAt: new Date(),
   ...overrides,
@@ -29,6 +30,7 @@ describe('ScheduledJobService', () => {
         .mockResolvedValueOnce(null),
       markCompleted: jest.fn().mockResolvedValue(undefined),
       markFailed: jest.fn().mockResolvedValue(undefined),
+      renewLease: jest.fn().mockResolvedValue(true),
     };
     const handler = jest.fn().mockResolvedValue(undefined);
     const service = new ScheduledJobService(repository as any, { example: handler });
@@ -42,7 +44,7 @@ describe('ScheduledJobService', () => {
       { orderId: 'order-1' },
       expect.objectContaining({ id: 'job-1' }),
     );
-    expect(repository.markCompleted).toHaveBeenCalledWith('job-1');
+    expect(repository.markCompleted).toHaveBeenCalledWith('job-1', 'lease-1');
   });
 
   it('marks a failed job permanently after its attempt limit is reached', async () => {
@@ -51,6 +53,7 @@ describe('ScheduledJobService', () => {
       claimNext: jest.fn().mockResolvedValueOnce(job({ attempts: 3 })).mockResolvedValueOnce(null),
       markCompleted: jest.fn(),
       markFailed: jest.fn().mockResolvedValue(undefined),
+      renewLease: jest.fn().mockResolvedValue(true),
     };
     const handler = jest.fn().mockRejectedValue(new Error('temporary failure'));
     const service = new ScheduledJobService(repository as any, { example: handler });

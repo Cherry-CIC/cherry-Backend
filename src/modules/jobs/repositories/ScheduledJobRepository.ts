@@ -1,5 +1,5 @@
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { firestore } from '../../../shared/config/firebaseConfig';
 import {
   CreateScheduledJobInput,
@@ -59,6 +59,7 @@ export class ScheduledJobRepository {
       batch.update(doc.ref, {
         status: 'pending',
         leaseExpiresAt: FieldValue.delete(),
+        leaseToken: FieldValue.delete(),
         updatedAt: now,
       });
     });
@@ -85,10 +86,12 @@ export class ScheduledJobRepository {
         if (!current.exists || data?.status !== 'pending') return null;
 
         const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
+        const leaseToken = randomUUID();
         transaction.update(candidate.ref, {
           status: 'running',
           attempts: Number(data.attempts ?? 0) + 1,
           leaseExpiresAt,
+          leaseToken,
           updatedAt: now,
         });
         return this.map(candidate.id, {
@@ -96,6 +99,7 @@ export class ScheduledJobRepository {
           status: 'running',
           attempts: Number(data.attempts ?? 0) + 1,
           leaseExpiresAt,
+          leaseToken,
           updatedAt: now,
         });
       });
@@ -105,12 +109,49 @@ export class ScheduledJobRepository {
     return null;
   }
 
-  async markCompleted(id: string, completedAt = new Date()): Promise<void> {
-    await this.db.collection('scheduledJobs').doc(id).update({
-      status: 'completed',
-      completedAt,
-      leaseExpiresAt: FieldValue.delete(),
-      updatedAt: completedAt,
+  async renewLease(
+    id: string,
+    leaseToken: string,
+    leaseDurationMs: number,
+  ): Promise<boolean> {
+    const ref = this.db.collection('scheduledJobs').doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (
+        !snapshot.exists ||
+        snapshot.data()?.status !== 'running' ||
+        snapshot.data()?.leaseToken !== leaseToken
+      ) return false;
+      const now = new Date();
+      transaction.update(ref, {
+        leaseExpiresAt: new Date(now.getTime() + leaseDurationMs),
+        updatedAt: now,
+      });
+      return true;
+    });
+  }
+
+  async markCompleted(
+    id: string,
+    leaseToken: string,
+    completedAt = new Date(),
+  ): Promise<boolean> {
+    const ref = this.db.collection('scheduledJobs').doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (
+        !snapshot.exists ||
+        snapshot.data()?.status !== 'running' ||
+        snapshot.data()?.leaseToken !== leaseToken
+      ) return false;
+      transaction.update(ref, {
+        status: 'completed',
+        completedAt,
+        leaseExpiresAt: FieldValue.delete(),
+        leaseToken: FieldValue.delete(),
+        updatedAt: completedAt,
+      });
+      return true;
     });
   }
 
@@ -118,14 +159,25 @@ export class ScheduledJobRepository {
     job: ScheduledJob,
     error: string,
     retryAt: Date | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const status: ScheduledJobStatus = retryAt ? 'pending' : 'failed';
-    await this.db.collection('scheduledJobs').doc(job.id).update({
-      status,
-      lastError: error,
-      ...(retryAt ? { runAt: retryAt } : {}),
-      leaseExpiresAt: FieldValue.delete(),
-      updatedAt: new Date(),
+    const ref = this.db.collection('scheduledJobs').doc(job.id);
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (
+        !snapshot.exists ||
+        snapshot.data()?.status !== 'running' ||
+        snapshot.data()?.leaseToken !== job.leaseToken
+      ) return false;
+      transaction.update(ref, {
+        status,
+        lastError: error,
+        ...(retryAt ? { runAt: retryAt } : {}),
+        leaseExpiresAt: FieldValue.delete(),
+        leaseToken: FieldValue.delete(),
+        updatedAt: new Date(),
+      });
+      return true;
     });
   }
 
@@ -142,6 +194,7 @@ export class ScheduledJobRepository {
       ...(data.leaseExpiresAt
         ? { leaseExpiresAt: this.toDate(data.leaseExpiresAt) }
         : {}),
+      ...(data.leaseToken ? { leaseToken: data.leaseToken } : {}),
       ...(data.lastError ? { lastError: data.lastError } : {}),
       createdAt: this.toDate(data.createdAt),
       updatedAt: this.toDate(data.updatedAt),
