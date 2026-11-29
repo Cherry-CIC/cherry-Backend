@@ -42,6 +42,11 @@ export interface RecommendedQuery {
   cursor?: string;
 }
 
+interface FilledPage {
+  products: Product[];
+  next: number;
+}
+
 export class RecommendationService {
   // "user id:feed id" -> that feed's sorted product ids, from its page 1.
   // Kept in memory only and never saved. A server restart empties it, and it
@@ -76,7 +81,7 @@ export class RecommendationService {
       : { position: 0, feedId: randomUUID() };
     const key = `${userId}:${cursor.feedId}`;
     let feed: string[];
-    let products: Product[];
+    let page: FilledPage;
     if (query.cursor) {
       const saved = this.feeds.get(key);
       // The saved order is gone, for example after a server restart. Sorting
@@ -85,31 +90,54 @@ export class RecommendationService {
         throw new Error('Feed expired');
       }
       feed = saved;
-      const pageIds = feed.slice(cursor.position, cursor.position + limit);
-      products = await this.loadStillForSale(userId, pageIds);
+      page = await this.fillPage(feed, cursor.position, limit, (ids) =>
+        this.loadStillForSale(userId, ids),
+      );
     } else {
-      // buildFeed has only just checked these products, so page 1 uses them
-      // as they are instead of reading them again.
       const { ranked, mayHaveOlderLikes } = await this.buildFeed(userId);
       feed = ranked.map((product) => product.id as string);
-      products = ranked.slice(0, limit);
-      // buildFeed only knew the newest likes, so this checks for older ones.
-      if (mayHaveOlderLikes) {
-        products = await this.dropLiked(userId, products);
-      }
+      const byId = new Map(ranked.map((product) => [product.id, product]));
+      // buildFeed has only just checked these products, so page 1 uses them
+      // as they are instead of reading them again. It only knew the newest
+      // likes, so it checks for older ones if there may be some.
+      page = await this.fillPage(feed, 0, limit, async (ids) => {
+        const products = ids.map((id) => byId.get(id) as Product);
+        return mayHaveOlderLikes ? this.dropLiked(userId, products) : products;
+      });
     }
     this.saveFeed(key, feed);
 
-    const items = await this.productService.enrichProductsWithDetails(products);
-    const nextPosition = cursor.position + limit;
-    const hasMore = nextPosition < feed.length;
+    const items = await this.productService.enrichProductsWithDetails(
+      page.products,
+    );
+    const hasMore = page.next < feed.length;
 
     return {
       items,
       limit,
-      nextCursor: hasMore ? encodeCursor(nextPosition, cursor.feedId) : null,
+      nextCursor: hasMore ? encodeCursor(page.next, cursor.feedId) : null,
       hasMore,
     };
+  }
+
+  // Goes through the feed order from `start`, checking a few items at a time,
+  // until the page has `limit` items that are still fine to show, or the feed
+  // ends. So a page isn't short (or empty) just because some of its items
+  // sold or were liked since page 1. `next` is where the next page starts.
+  private async fillPage(
+    feed: string[],
+    start: number,
+    limit: number,
+    stillFine: (ids: string[]) => Promise<Product[]>,
+  ): Promise<FilledPage> {
+    const products: Product[] = [];
+    let next = start;
+    while (products.length < limit && next < feed.length) {
+      const ids = feed.slice(next, next + limit - products.length);
+      products.push(...(await stillFine(ids)));
+      next += ids.length;
+    }
+    return { products, next };
   }
 
   // A Map keeps the order items were added. Taking this feed out and adding

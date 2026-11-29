@@ -113,9 +113,9 @@ const setUp = (
   };
 };
 
-// 25 products, p1 the newest.
-const shop = () =>
-  Array.from({ length: 25 }, (_, index) =>
+// 25 products (or `count`), p1 the newest.
+const shop = (count = 25) =>
+  Array.from({ length: count }, (_, index) =>
     makeProduct(`p${index + 1}`, { createdAt: hoursAgo(index + 1) }),
   );
 
@@ -260,6 +260,63 @@ describe('RecommendationService', () => {
       cursor: pageOne.nextCursor!,
     });
     expect(ids(pageTwo.items)).toEqual(['p21', 'p23', 'p25']);
+  });
+
+  it("fills a later page when some of its items can't be shown", async () => {
+    const { service, liked } = setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+    expect(ids(pageOne.items)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `p${index + 1}`),
+    );
+
+    // They like all of the next 10 in search.
+    for (let index = 11; index <= 20; index++) liked.push(`p${index}`);
+
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+    // Not an empty page: it carries on to the 10 after them.
+    expect(ids(pageTwo.items)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `p${index + 21}`),
+    );
+    expect(pageTwo.hasMore).toBe(false);
+    expect(pageTwo.nextCursor).toBeNull();
+  });
+
+  it('ends the feed when nothing left can be shown', async () => {
+    const { service, liked } = setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+
+    // They like everything after page 1.
+    for (let index = 11; index <= 30; index++) liked.push(`p${index}`);
+
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+    // An empty page that says it's the end, so the app stops asking.
+    expect(pageTwo.items).toEqual([]);
+    expect(pageTwo.hasMore).toBe(false);
+    expect(pageTwo.nextCursor).toBeNull();
+  });
+
+  it('fills page 1 when it drops older likes', async () => {
+    // 100 newer likes (on items since deleted), then older likes on the 2
+    // newest items for sale.
+    const newerLikes = Array.from(
+      { length: MAX_PROFILE_LIKES },
+      (_, index) => `gone-${index + 1}`,
+    );
+    const { service } = setUp(shop(), { liked: [...newerLikes, 'p1', 'p2'] });
+
+    const pageOne = await service.getRecommendedPage('buyer', { limit: 10 });
+
+    expect(pageOne.items).toHaveLength(10);
+    expect(ids(pageOne.items)).not.toContain('p1');
+    expect(ids(pageOne.items)).not.toContain('p2');
+    // The next page starts after the last item checked, not after item 10.
+    expect(decodeCursor(pageOne.nextCursor!).position).toBe(12);
   });
 
   it('says the feed expired when its saved order is gone', async () => {
