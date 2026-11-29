@@ -2,6 +2,8 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+export const DEFAULT_SHIPPING_VAT_RATE = 0.2;
+
 type SendcloudLabelMode = 'off' | 'test' | 'live';
 
 const parseLabelMode = (): SendcloudLabelMode => {
@@ -15,6 +17,13 @@ const parseLabelMode = (): SendcloudLabelMode => {
     `Invalid SENDCLOUD_LABEL_MODE "${value}". Falling back to test labels.`,
   );
   return 'test';
+};
+
+const parseVatRate = (): number => {
+  const value = Number(process.env.SENDCLOUD_VAT_RATE ?? DEFAULT_SHIPPING_VAT_RATE);
+  return Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : DEFAULT_SHIPPING_VAT_RATE;
 };
 
 export const sendcloudConfig = {
@@ -33,6 +42,7 @@ export const sendcloudConfig = {
   enforcedCarrier: (
     process.env.SENDCLOUD_ENFORCED_CARRIER || 'inpost_gb'
   ).toLowerCase(),
+  vatRate: parseVatRate(),
 };
 
 // Validate configuration

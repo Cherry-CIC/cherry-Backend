@@ -45,6 +45,9 @@ export type CreatePendingOrderInput = Pick<
   | 'email'
   | 'productAmount'
   | 'shippingFee'
+  | 'shippingNetFee'
+  | 'shippingVatAmount'
+  | 'shippingVatRate'
   | 'securityFee'
   | 'totalAmount'
   | 'currency'
@@ -73,6 +76,9 @@ export interface VerifiedOrderPayment {
   shippingWeight: number;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee?: number;
+  shippingVatAmount?: number;
+  shippingVatRate?: number;
   securityFee: number;
   totalAmount: number;
   currency: 'GBP';
@@ -453,12 +459,21 @@ export class OrderRepository {
     order: Record<string, any>,
     payment: VerifiedOrderPayment,
   ): boolean {
+    const orderShippingNetFee = order.shippingNetFee ?? order.shippingFee;
+    const orderShippingVatAmount = order.shippingVatAmount ?? 0;
+    const orderShippingVatRate = order.shippingVatRate ?? 0;
+    const paymentShippingNetFee = payment.shippingNetFee ?? payment.shippingFee;
+    const paymentShippingVatAmount = payment.shippingVatAmount ?? 0;
+    const paymentShippingVatRate = payment.shippingVatRate ?? 0;
     return (
       order.sellerId === payment.sellerId &&
       order.charityId === payment.charityId &&
       order.productId === payment.productId &&
       order.productAmount === payment.productAmount &&
       order.shippingFee === payment.shippingFee &&
+      orderShippingNetFee === paymentShippingNetFee &&
+      orderShippingVatAmount === paymentShippingVatAmount &&
+      orderShippingVatRate === paymentShippingVatRate &&
       order.securityFee === payment.securityFee &&
       order.totalAmount === payment.totalAmount &&
       order.currency === payment.currency &&

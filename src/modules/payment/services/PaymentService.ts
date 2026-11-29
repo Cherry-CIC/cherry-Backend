@@ -41,6 +41,9 @@ export interface VerifiedCheckoutPayment {
   shippingWeight: number;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee: number;
+  shippingVatAmount: number;
+  shippingVatRate: number;
   securityFee: number;
   totalAmount: number;
   currency: 'GBP';
@@ -119,6 +122,9 @@ export class PaymentService {
 
     const productAmount = gbpToPence(product.price);
     const shippingFee = shippingMethod.pricePence;
+    const shippingNetFee = shippingMethod.netPricePence ?? shippingFee;
+    const shippingVatAmount = shippingMethod.vatAmountPence ?? 0;
+    const shippingVatRate = shippingMethod.vatRate ?? 0;
     const securityFee = calculateSecurityFeePence(productAmount);
     const totalAmount = productAmount + shippingFee + securityFee;
 
@@ -129,6 +135,9 @@ export class PaymentService {
       email: user.email,
       productAmount,
       shippingFee,
+      shippingNetFee,
+      shippingVatAmount,
+      shippingVatRate,
       securityFee,
       totalAmount,
       currency: 'GBP',
@@ -158,6 +167,9 @@ export class PaymentService {
       shippingWeight: String(postageSize.weight),
       productAmount: String(productAmount),
       shippingFee: String(shippingFee),
+      shippingNetFee: String(shippingNetFee),
+      shippingVatAmount: String(shippingVatAmount),
+      shippingVatRate: String(shippingVatRate),
       securityFee: String(securityFee),
       totalAmount: String(totalAmount),
     };
@@ -188,6 +200,9 @@ export class PaymentService {
       orderId,
       productAmount,
       shippingFee,
+      shippingNetFee,
+      shippingVatAmount,
+      shippingVatRate,
       securityFee,
       totalAmount,
       currency: 'GBP',
@@ -219,12 +234,27 @@ export class PaymentService {
 
     const productAmount = this.parseMetadataInteger(metadata.productAmount, 'productAmount');
     const shippingFee = this.parseMetadataInteger(metadata.shippingFee, 'shippingFee');
+    const shippingNetFee = this.parseMetadataInteger(
+      metadata.shippingNetFee ?? metadata.shippingFee,
+      'shippingNetFee',
+    );
+    const shippingVatAmount = this.parseMetadataInteger(
+      metadata.shippingVatAmount ?? '0',
+      'shippingVatAmount',
+    );
+    const shippingVatRate = Number(metadata.shippingVatRate ?? '0');
+    if (!Number.isFinite(shippingVatRate) || shippingVatRate < 0) {
+      throw new Error('Payment metadata shippingVatRate is invalid');
+    }
     const securityFee = this.parseMetadataInteger(metadata.securityFee, 'securityFee');
     const totalAmount = this.parseMetadataInteger(metadata.totalAmount, 'totalAmount');
     const shippingWeight = this.parseMetadataInteger(metadata.shippingWeight, 'shippingWeight');
 
     if (productAmount + shippingFee + securityFee !== totalAmount) {
       throw new Error('Payment pricing metadata is inconsistent');
+    }
+    if (shippingNetFee + shippingVatAmount !== shippingFee) {
+      throw new Error('Payment shipping VAT metadata is inconsistent');
     }
 
     if (paymentIntent.amount !== totalAmount) {
@@ -259,6 +289,9 @@ export class PaymentService {
       shippingWeight,
       productAmount,
       shippingFee,
+      shippingNetFee,
+      shippingVatAmount,
+      shippingVatRate,
       securityFee,
       totalAmount,
       currency: 'GBP',
@@ -351,6 +384,9 @@ export class PaymentService {
       shippingWeight: payment.shippingWeight,
       productAmount: payment.productAmount,
       shippingFee: payment.shippingFee,
+      shippingNetFee: payment.shippingNetFee,
+      shippingVatAmount: payment.shippingVatAmount,
+      shippingVatRate: payment.shippingVatRate,
       securityFee: payment.securityFee,
       totalAmount: payment.totalAmount,
       currency: payment.currency,
