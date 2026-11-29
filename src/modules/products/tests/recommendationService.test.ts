@@ -5,6 +5,7 @@ import {
   decodeCursor,
   encodeCursor,
   MAX_CANDIDATES,
+  MAX_FEED_AGE_MS,
   MAX_PROFILE_LIKES,
   MAX_SAVED_FEEDS,
   RecommendationService,
@@ -94,13 +95,19 @@ const setUp = (
     getBlockedCharityIds: jest.fn(async () => new Set(blockedCharities)),
   };
 
+  // The service's clock. Tests can move it forward with `later`.
+  let clock = now;
+  const later = (ms: number) => {
+    clock = new Date(clock.getTime() + ms);
+  };
+
   const service = new RecommendationService(
     productService as unknown as ProductService,
     likeRepo,
     orderRepo,
     blockRepo,
     charityBlockRepo,
-    () => now,
+    () => clock,
   );
   return {
     service,
@@ -110,6 +117,7 @@ const setUp = (
     likeRepo,
     orderRepo,
     blockRepo,
+    later,
   };
 };
 
@@ -347,6 +355,52 @@ describe('RecommendationService', () => {
       cursor: phone.nextCursor!,
     });
     expect(ids(phoneNext.items)).toEqual(['p21', 'p22', 'p23', 'p24', 'p25']);
+  });
+
+  it('forgets a feed order an hour after its page 1', async () => {
+    const minute = 60 * 1000;
+    const { service, later } = setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+
+    // 59 minutes later, page 2 still works.
+    later(MAX_FEED_AGE_MS - minute);
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+    expect(pageTwo.items).toHaveLength(10);
+
+    // Past the hour (counted from page 1, not page 2), it's gone.
+    later(2 * minute);
+    await expect(
+      service.getRecommendedPage('newbie', {
+        limit: 10,
+        cursor: pageTwo.nextCursor!,
+      }),
+    ).rejects.toThrow('Feed expired');
+  });
+
+  it("forgets a user's feed orders when they delete their account", async () => {
+    const { service } = setUp(shop());
+    const theirs = await service.getRecommendedPage('leaving', { limit: 10 });
+    const someoneElse = await service.getRecommendedPage('staying', {
+      limit: 10,
+    });
+
+    service.forgetUser('leaving');
+
+    await expect(
+      service.getRecommendedPage('leaving', {
+        limit: 10,
+        cursor: theirs.nextCursor!,
+      }),
+    ).rejects.toThrow('Feed expired');
+    // Other users keep theirs.
+    const next = await service.getRecommendedPage('staying', {
+      limit: 10,
+      cursor: someoneElse.nextCursor!,
+    });
+    expect(next.items).toHaveLength(10);
   });
 
   it("doesn't let a user page through someone else's feed", async () => {

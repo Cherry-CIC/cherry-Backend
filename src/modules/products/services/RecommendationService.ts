@@ -33,6 +33,11 @@ export const MAX_PROFILE_LIKES = 100;
 // is dropped, and its next page answers "Feed expired".
 export const MAX_SAVED_FEEDS = 1000;
 
+// How long a feed order is kept, counted from its page 1. The privacy notice
+// says the temporary feed order is kept for up to an hour. After that, its
+// next page answers "Feed expired".
+export const MAX_FEED_AGE_MS = 60 * 60 * 1000;
+
 // Same page sizes as /with-details.
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -47,11 +52,17 @@ interface FilledPage {
   next: number;
 }
 
+interface SavedFeed {
+  ids: string[];
+  savedAt: number; // when its page 1 was made, in milliseconds
+}
+
 export class RecommendationService {
   // "user id:feed id" -> that feed's sorted product ids, from its page 1.
-  // Kept in memory only and never saved. A server restart empties it, and it
-  // holds at most MAX_SAVED_FEEDS feeds.
-  private feeds = new Map<string, string[]>();
+  // Kept in memory only and never saved. A server restart empties it, it
+  // holds at most MAX_SAVED_FEEDS feeds, and each is dropped after
+  // MAX_FEED_AGE_MS or when the user deletes their account.
+  private feeds = new Map<string, SavedFeed>();
 
   constructor(
     private productService: ProductService,
@@ -73,6 +84,7 @@ export class RecommendationService {
     query: RecommendedQuery,
   ): Promise<PaginatedResult<ProductWithDetails>> {
     const limit = normaliseLimit(query.limit);
+    this.dropOldFeeds();
 
     // No cursor means page 1 or a refresh: sort again, as a new feed with its
     // own id. Later pages walk through that feed's saved order.
@@ -80,16 +92,18 @@ export class RecommendationService {
       ? decodeCursor(query.cursor)
       : { position: 0, feedId: randomUUID() };
     const key = `${userId}:${cursor.feedId}`;
+    let saved: SavedFeed | undefined;
     let feed: string[];
     let page: FilledPage;
     if (query.cursor) {
-      const saved = this.feeds.get(key);
-      // The saved order is gone, for example after a server restart. Sorting
-      // again could repeat or skip items, so the app starts again from page 1.
+      saved = this.feeds.get(key);
+      // The saved order is gone, for example after a server restart or after
+      // an hour. Sorting again could repeat or skip items, so the app starts
+      // again from page 1.
       if (!saved) {
         throw new Error('Feed expired');
       }
-      feed = saved;
+      feed = saved.ids;
       page = await this.fillPage(feed, cursor.position, limit, (ids) =>
         this.loadStillForSale(userId, ids),
       );
@@ -104,8 +118,9 @@ export class RecommendationService {
         const products = ids.map((id) => byId.get(id) as Product);
         return mayHaveOlderLikes ? this.dropLiked(userId, products) : products;
       });
+      saved = { ids: feed, savedAt: this.now().getTime() };
     }
-    this.saveFeed(key, feed);
+    this.saveFeed(key, saved);
 
     const items = await this.productService.enrichProductsWithDetails(
       page.products,
@@ -143,12 +158,34 @@ export class RecommendationService {
   // A Map keeps the order items were added. Taking this feed out and adding
   // it back moves it to the end, so the first one is always the feed used
   // longest ago, and that's the one dropped when there are too many.
-  private saveFeed(key: string, feed: string[]): void {
+  private saveFeed(key: string, feed: SavedFeed): void {
     this.feeds.delete(key);
     this.feeds.set(key, feed);
     if (this.feeds.size > MAX_SAVED_FEEDS) {
       const [oldest] = this.feeds.keys();
       this.feeds.delete(oldest);
+    }
+  }
+
+  // Drops feed orders made more than MAX_FEED_AGE_MS ago, so none is kept
+  // longer than the privacy notice says.
+  private dropOldFeeds(): void {
+    const tooOld = this.now().getTime() - MAX_FEED_AGE_MS;
+    for (const [key, saved] of this.feeds) {
+      if (saved.savedAt <= tooOld) {
+        this.feeds.delete(key);
+      }
+    }
+  }
+
+  // Drops every saved feed order for this user, when they delete their
+  // account. This only clears this server copy's memory. Another copy drops
+  // its own within MAX_FEED_AGE_MS.
+  forgetUser(userId: string): void {
+    for (const key of this.feeds.keys()) {
+      if (key.startsWith(`${userId}:`)) {
+        this.feeds.delete(key);
+      }
     }
   }
 
