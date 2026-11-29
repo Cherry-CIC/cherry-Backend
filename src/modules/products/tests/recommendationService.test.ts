@@ -117,6 +117,7 @@ const setUp = (
     likeRepo,
     orderRepo,
     blockRepo,
+    charityBlockRepo,
     later,
   };
 };
@@ -290,6 +291,24 @@ describe('RecommendationService', () => {
     );
     expect(pageTwo.hasMore).toBe(false);
     expect(pageTwo.nextCursor).toBeNull();
+  });
+
+  it('reads purchases and blocks once per page, however many batches it checks', async () => {
+    const { service, liked, likeRepo, orderRepo, blockRepo, charityBlockRepo } =
+      setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+    for (let index = 11; index <= 20; index++) liked.push(`p${index}`);
+    jest.clearAllMocks();
+
+    await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+    // 2 batches: p11 to p20 (all liked), then p21 to p30.
+    expect(likeRepo.getLikedProductIdsAmong).toHaveBeenCalledTimes(2);
+    expect(orderRepo.getPurchasedProductIds).toHaveBeenCalledTimes(1);
+    expect(blockRepo.getBlockedUserIds).toHaveBeenCalledTimes(1);
+    expect(charityBlockRepo.getBlockedCharityIds).toHaveBeenCalledTimes(1);
   });
 
   it('ends the feed when nothing left can be shown', async () => {

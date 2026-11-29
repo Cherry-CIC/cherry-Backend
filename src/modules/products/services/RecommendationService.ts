@@ -57,6 +57,13 @@ interface SavedFeed {
   savedAt: number; // when its page 1 was made, in milliseconds
 }
 
+// The user's purchases and blocks, read once per later page.
+interface UserLists {
+  boughtIds: Set<string>;
+  blockedUserIds: Set<string>;
+  blockedCharityIds: Set<string>;
+}
+
 export class RecommendationService {
   // "user id:feed id" -> that feed's sorted product ids, from its page 1.
   // Kept in memory only and never saved. A server restart empties it, it
@@ -104,8 +111,16 @@ export class RecommendationService {
         throw new Error('Feed expired');
       }
       feed = saved.ids;
+      // fillPage may check more than one batch. The user's purchases and
+      // blocks are the same for every batch, so they're read once, when the
+      // first batch needs them, and reused after that.
+      let userLists: Promise<UserLists> | undefined;
       page = await this.fillPage(feed, cursor.position, limit, (ids) =>
-        this.loadStillForSale(userId, ids),
+        this.loadStillForSale(
+          userId,
+          ids,
+          (userLists ??= this.readUserLists(userId)),
+        ),
       );
     } else {
       const { ranked, mayHaveOlderLikes } = await this.buildFeed(userId);
@@ -257,24 +272,36 @@ export class RecommendationService {
   private async loadStillForSale(
     userId: string,
     ids: string[],
+    userLists: Promise<UserLists>,
   ): Promise<Product[]> {
-    const [products, blockedUserIds, blockedCharityIds, likedIds, boughtIds] =
-      await Promise.all([
-        this.loadProducts(ids),
-        this.blockRepo.getBlockedUserIds(userId),
-        this.charityBlockRepo.getBlockedCharityIds(userId),
-        this.productLikeRepo.getLikedProductIdsAmong(userId, ids),
-        this.orderRepo.getPurchasedProductIds(userId),
-      ]);
-    const likedOrBought = new Set([...likedIds, ...boughtIds]);
+    const [products, likedIds, lists] = await Promise.all([
+      this.loadProducts(ids),
+      // Only these products' likes, so this one is read for each batch.
+      this.productLikeRepo.getLikedProductIdsAmong(userId, ids),
+      userLists,
+    ]);
+    const liked = new Set(likedIds);
     return products.filter(
       (product) =>
         this.productService.isAvailableForPurchase(product) &&
         !this.productService.isModerationHidden(product) &&
-        !blockedUserIds.has(product.userId) &&
-        !this.productService.isFromBlockedCharity(product, blockedCharityIds) &&
-        !likedOrBought.has(product.id as string),
+        !lists.blockedUserIds.has(product.userId) &&
+        !this.productService.isFromBlockedCharity(
+          product,
+          lists.blockedCharityIds,
+        ) &&
+        !liked.has(product.id as string) &&
+        !lists.boughtIds.has(product.id as string),
     );
+  }
+
+  private async readUserLists(userId: string): Promise<UserLists> {
+    const [boughtIds, blockedUserIds, blockedCharityIds] = await Promise.all([
+      this.orderRepo.getPurchasedProductIds(userId),
+      this.blockRepo.getBlockedUserIds(userId),
+      this.charityBlockRepo.getBlockedCharityIds(userId),
+    ]);
+    return { boughtIds: new Set(boughtIds), blockedUserIds, blockedCharityIds };
   }
 }
 
