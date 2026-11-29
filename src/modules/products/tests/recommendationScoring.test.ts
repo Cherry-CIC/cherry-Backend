@@ -314,6 +314,9 @@ describe('rankProducts with badly shaped listings', () => {
     return product as unknown as Product;
   };
   const shapes: [string, Record<string, unknown>][] = [
+    ['a number as its size', { size: 42 }],
+    ['a number as its title', { name: 1234 }],
+    ['a number as its quality', { quality: 3 }],
     [
       'null in every optional field',
       {

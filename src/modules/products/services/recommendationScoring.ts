@@ -27,14 +27,20 @@ const STOP_WORDS = new Set([
 
 // Sizes and qualities come from the app's dropdowns ("Medium", "GOOD"), so
 // trimming and lowercasing is enough to compare them. Older listings may have
-// no value at all.
-export function normalise(value: string | undefined): string {
-  return (value ?? '').trim().toLowerCase();
+// no value at all. Firestore doesn't check types, so a badly saved listing
+// could hold a number here: anything that isn't text counts as no value,
+// instead of throwing and breaking Home for everyone.
+export function normalise(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
 // The words in a title that say what the item is, each listed once.
 // "BNWT Men's checked shirts M" -> ["checked", "shirt"]
-export function titleWords(title: string): string[] {
+// A title that isn't text (a badly saved listing) has no words.
+export function titleWords(title: unknown): string[] {
+  if (typeof title !== 'string') {
+    return [];
+  }
   const words = title
     .toLowerCase()
     .replace(/['’]s\b/g, '') // "men's" -> "men"
