@@ -348,6 +348,101 @@ describe('RecommendationService', () => {
     expect(charityBlockRepo.getBlockedCharityIds).toHaveBeenCalledTimes(1);
   });
 
+  it('shows each item once across a whole scroll, whatever changes mid-scroll', async () => {
+    const bought: string[] = [];
+    const blocked: string[] = [];
+    const blockedCharities: string[] = [];
+    const { service, store, liked } = setUp(shop(60), {
+      bought,
+      blocked,
+      blockedCharities,
+    });
+    store.set('p25', { ...store.get('p25')!, userId: 'rude-seller' });
+    store.set('p33', { ...store.get('p33')!, charityId: 'charity-x' });
+    const pages = [await service.getRecommendedPage('newbie', { limit: 10 })];
+
+    // After page 1, every kind of change that hides an item.
+    liked.push('p12');
+    bought.push('p15'); // 1 of a few, so still for sale
+    store.set('p18', { ...store.get('p18')!, status: 'sold', number: 0 });
+    blocked.push('rude-seller'); // p25
+    blockedCharities.push('charity-x'); // p33
+    store.set('p41', { ...store.get('p41')!, hidden: true });
+    store.delete('p47');
+
+    while (pages[pages.length - 1].nextCursor) {
+      if (pages.length === 3) liked.push('p55'); // and one more, later on
+      pages.push(
+        await service.getRecommendedPage('newbie', {
+          limit: 10,
+          cursor: pages[pages.length - 1].nextCursor!,
+        }),
+      );
+    }
+
+    const shown = pages.flatMap((page) => ids(page.items));
+    const hidden = ['p12', 'p15', 'p18', 'p25', 'p33', 'p41', 'p47', 'p55'];
+    // Every other item, each once, in the saved order: no repeats, none skipped.
+    expect(shown).toEqual(
+      Array.from({ length: 60 }, (_, index) => `p${index + 1}`).filter(
+        (id) => !hidden.includes(id),
+      ),
+    );
+    // Every page is full except the last.
+    expect(pages.map((page) => page.items.length)).toEqual([
+      10, 10, 10, 10, 10, 2,
+    ]);
+  });
+
+  it('reads each product once on a later page, even when it checks more than one batch', async () => {
+    const { service, store, liked, productService, likeRepo, feedRepo } = setUp(
+      shop(40),
+    );
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+    // p11 to p20 can't be shown any more, so page 2 checks 2 batches.
+    for (let index = 11; index <= 17; index++) liked.push(`p${index}`);
+    store.set('p18', { ...store.get('p18')!, status: 'sold', number: 0 });
+    store.set('p19', { ...store.get('p19')!, hidden: true });
+    store.delete('p20');
+    jest.clearAllMocks();
+
+    const pageTwo = await service.getRecommendedPage('newbie', {
+      limit: 10,
+      cursor: pageOne.nextCursor!,
+    });
+
+    expect(ids(pageTwo.items)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `p${index + 21}`),
+    );
+    const checked = Array.from({ length: 20 }, (_, index) => `p${index + 11}`);
+    // Each of the 20 checked products is read once, and its likes once.
+    expect(productService.getProductById.mock.calls.map(([id]) => id)).toEqual(
+      checked,
+    );
+    expect(
+      likeRepo.getLikedProductIdsAmong.mock.calls.flatMap(([, ids]) => ids),
+    ).toEqual(checked);
+    // The saved order is read once, and nothing from page 1 runs again.
+    expect(feedRepo.get).toHaveBeenCalledTimes(1);
+    expect(feedRepo.save).not.toHaveBeenCalled();
+    expect(feedRepo.deleteExpired).not.toHaveBeenCalled();
+    expect(productService.getNewestAvailableProducts).not.toHaveBeenCalled();
+    expect(likeRepo.getLikedProductIds).not.toHaveBeenCalled();
+  });
+
+  it('gives the same page again if the app asks twice with the same bookmark', async () => {
+    const { service } = setUp(shop(30));
+    const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });
+    const query = { limit: 10, cursor: pageOne.nextCursor! };
+
+    // For example, the app retries after a dropped connection.
+    const first = await service.getRecommendedPage('newbie', query);
+    const again = await service.getRecommendedPage('newbie', query);
+
+    expect(ids(again.items)).toEqual(ids(first.items));
+    expect(again.nextCursor).toBe(first.nextCursor);
+  });
+
   it('ends the feed when nothing left can be shown', async () => {
     const { service, liked } = setUp(shop(30));
     const pageOne = await service.getRecommendedPage('newbie', { limit: 10 });

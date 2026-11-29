@@ -231,6 +231,37 @@ describe('rankProducts with gifts', () => {
   const shirt = { name: 'Mens shirt', categoryId: 'cat-men' };
   const dress = { name: 'Ladies dress', categoryId: 'cat-women' };
 
+  it('puts every candidate in exactly once, even when the mixing and gift slots run out', () => {
+    // The same dress buyer, with too few gifts and outside items to fill
+    // their slots for long.
+    const profile = buildTasteProfile(
+      many(3, 'liked', dress),
+      [
+        makeProduct({ id: 'bought-dress', ...dress }),
+        makeProduct({ id: 'bought-shirt', ...shirt }),
+        makeProduct({
+          id: 'bought-jumper',
+          name: 'Baby jumper',
+          categoryId: 'cat-kids',
+        }),
+      ],
+      'dress-buyer',
+    );
+    const candidates = [
+      ...many(25, 'dress', dress),
+      ...many(2, 'shirt', shirt),
+      ...many(1, 'kids', { name: 'Kids top', categoryId: 'cat-kids' }),
+      ...many(3, 'lamp', { name: 'Table lamp', categoryId: 'cat-home' }),
+    ];
+
+    const ranked = rankProducts(candidates, profile, now);
+
+    // No repeats, and none left out.
+    const idsOf = (products: Product[]) =>
+      products.map((product) => product.id).sort();
+    expect(idsOf(ranked)).toEqual(idsOf(candidates));
+  });
+
   it('gives each gift kind its own 2 in 10, keeping 6 for the main taste', () => {
     // A dress buyer who bought a shirt for a partner and a jumper for a child.
     const profile = buildTasteProfile(
