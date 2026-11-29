@@ -4,6 +4,7 @@ const mockFinalizePendingOrder = jest.fn();
 const mockUpdateOrder = jest.fn();
 const mockCreateBuyerDispute = jest.fn();
 const mockGetOrdersByUserId = jest.fn();
+const mockGetOrdersBySellerId = jest.fn();
 const mockGetOrderById = jest.fn();
 const mockGetShipmentByOrderId = jest.fn();
 const mockSendSellerLabelEmail = jest.fn();
@@ -22,6 +23,7 @@ jest.mock('../repositories/OrderRepository', () => ({
     finalizePendingOrder: mockFinalizePendingOrder,
     updateOrder: mockUpdateOrder,
     getOrdersByUserId: mockGetOrdersByUserId,
+    getOrdersBySellerId: mockGetOrdersBySellerId,
     getOrderById: mockGetOrderById,
   })),
   FulfillmentJobBusyError: class FulfillmentJobBusyError extends Error {},
@@ -82,6 +84,8 @@ jest.mock('../../notifications/services/NotificationEventService', () => ({
 import {
   confirmOrderReceived,
   createOrder,
+  getMySaleById,
+  getMySales,
   getMyOrderById,
   getMyOrders,
   submitOrderDispute,
@@ -561,6 +565,91 @@ describe('orderController order retrieval', () => {
     await getMyOrderById(req, res);
 
     expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it('returns seller-owned sales with shipment details', async () => {
+    mockGetOrdersBySellerId.mockResolvedValue([
+      {
+        id: 'sale-1',
+        userId: 'buyer-1',
+        sellerId: 'seller-1',
+        productName: 'Winter Coat',
+        totalAmount: 2599,
+        shipping: {
+          address: {
+            line1: '10 High Street',
+            city: 'London',
+            postal_code: 'SW1A 1AA',
+            country: 'GB',
+          },
+        },
+        status: 'shipped',
+        shipmentStatus: 'en_route',
+        createdAt: new Date('2026-07-14T10:00:00.000Z'),
+      },
+    ]);
+    mockGetShipmentByOrderId.mockResolvedValue({
+      id: 'shipment-1',
+      status: 'en_route',
+      trackingNumber: 'TRACK123',
+      trackingUrl: 'https://track.example/123',
+      labelUrl: 'https://labels.example/1.pdf',
+      carrier: 'inpost_gb',
+    });
+
+    const req: any = { user: { uid: 'seller-1' } };
+    const res = createResponse();
+
+    await getMySales(req, res);
+
+    expect(mockGetOrdersBySellerId).toHaveBeenCalledWith('seller-1');
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: {
+          count: 1,
+          orders: [
+            expect.objectContaining({
+              id: 'sale-1',
+              shipment: expect.objectContaining({
+                labelUrl: 'https://labels.example/1.pdf',
+              }),
+            }),
+          ],
+        },
+      }),
+    );
+  });
+
+  it('only allows the seller to view a sale detail', async () => {
+    mockGetOrderById.mockResolvedValue({
+      id: 'sale-1',
+      sellerId: 'seller-1',
+      userId: 'buyer-1',
+      shipping: {
+        address: {
+          line1: '10 High Street',
+          city: 'London',
+          postal_code: 'SW1A 1AA',
+          country: 'GB',
+        },
+      },
+      status: 'paid',
+      shipmentStatus: 'pending',
+      createdAt: new Date('2026-07-14T10:00:00.000Z'),
+    });
+
+    const req: any = {
+      user: { uid: 'different-seller' },
+      params: { id: 'sale-1' },
+    };
+    const res = createResponse();
+
+    await getMySaleById(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockGetShipmentByOrderId).not.toHaveBeenCalled();
   });
 });
 
