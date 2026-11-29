@@ -291,6 +291,52 @@ export class ProductService {
     };
   }
 
+  // The newest products /with-details would show this user (for sale, not
+  // hidden, not from a charity they blocked), up to `max`. These are the
+  // candidates for the recommended feed.
+  //
+  // It pages Firestore itself instead of calling getProductPage, so the
+  // block list is read once for the whole scan, and each page starts after
+  // the last doc read, so no product doc is fetched twice.
+  async getNewestAvailableProducts(
+    max: number,
+    viewerId: string,
+  ): Promise<Product[]> {
+    if (!this.charityBlockRepo) {
+      throw new Error('Charity block repository not configured');
+    }
+    const blockedCharityIds =
+      await this.charityBlockRepo.getBlockedCharityIds(viewerId);
+
+    const filterOptions = { availableOnly: true, blockedCharityIds };
+    const products: Product[] = [];
+    let cursor: ProductQueryCursor | undefined;
+    while (products.length < max) {
+      const page = await this.productRepo.getPageByFilters(
+        {},
+        MAX_PRODUCT_PAGE_SIZE,
+        cursor,
+      );
+      products.push(...this.applyProductFilters(page.items, {}, filterOptions));
+      if (!page.items.length || !page.hasMore) {
+        break;
+      }
+
+      // Same position getProductPage would use: the stored Timestamp when
+      // there is one (it keeps the full precision), else the product's date.
+      const lastRead = page.items[page.items.length - 1];
+      const stored = page.cursors?.find(
+        (position) => position.id === lastRead.id,
+      )?.createdAt;
+      const createdAt = this.requireProductCreatedAt(lastRead);
+      cursor = {
+        createdAt: stored instanceof Timestamp ? stored : createdAt,
+        id: lastRead.id as string,
+      };
+    }
+    return products.slice(0, max);
+  }
+
   async getProductsByCategory(categoryId: string): Promise<Product[]> {
     // Validate category exists
     const category = await this.categoryRepo.getById(categoryId);
@@ -480,7 +526,7 @@ export class ProductService {
     }
   }
 
-  private async enrichProductsWithDetails(
+  async enrichProductsWithDetails(
     products: Product[],
   ): Promise<ProductWithDetails[]> {
     const categoryCache = new Map<string, Promise<Category | null>>();
@@ -703,8 +749,7 @@ export class ProductService {
 
       if (
         options.blockedCharityIds?.size &&
-        typeof product.charityId === 'string' &&
-        options.blockedCharityIds.has(product.charityId.trim())
+        this.isFromBlockedCharity(product, options.blockedCharityIds)
       ) {
         return false;
       }
@@ -747,11 +792,23 @@ export class ProductService {
     });
   }
 
-  private isAvailableForPurchase(product: Product): boolean {
+  isAvailableForPurchase(product: Product): boolean {
     return product.status === 'active' && this.hasStock(product);
   }
 
-  private isModerationHidden(product: Product): boolean {
+  // Shared with the recommended feed, so both hide blocked charities the
+  // same way.
+  isFromBlockedCharity(
+    product: Product,
+    blockedCharityIds: Set<string>,
+  ): boolean {
+    return (
+      typeof product.charityId === 'string' &&
+      blockedCharityIds.has(product.charityId.trim())
+    );
+  }
+
+  isModerationHidden(product: Product): boolean {
     const raw = product as unknown as Record<string, unknown>;
     return (
       product.hidden === true ||
