@@ -69,6 +69,8 @@ export const mapSendcloudStatusToShipmentStatus = (
 
   if (
     normalized.includes('transit') ||
+    normalized.includes('picked up by driver') ||
+    normalized.includes('picked up by carrier') ||
     normalized.includes('sorting') ||
     normalized.includes('sorted') ||
     normalized.includes('transport') ||

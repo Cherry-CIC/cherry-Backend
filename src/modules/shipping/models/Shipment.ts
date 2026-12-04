@@ -38,6 +38,7 @@ export interface Shipment {
   updatedAt: Date;
   deliveredAt?: Date;
   collectedAt?: Date;
+  collectionDeadlineAt?: Date;
 }
 
 export interface SendcloudParcel {
