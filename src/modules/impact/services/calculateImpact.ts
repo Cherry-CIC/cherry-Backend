@@ -73,3 +73,37 @@ export const calculateImpact = (
     total: summarise([...boughtOrders, ...soldOrders]),
   };
 };
+
+export interface NamedCharityAmount extends CharityAmount {
+  name: string;
+}
+
+export interface NamedImpactBreakdown {
+  total: number;
+  byCharity: NamedCharityAmount[];
+}
+
+export interface NamedImpactSummary {
+  bought: NamedImpactBreakdown;
+  sold: NamedImpactBreakdown;
+  total: NamedImpactBreakdown;
+}
+
+export const addCharityNames = (
+  summary: ImpactSummary,
+  charityNames: Map<string, string>,
+): NamedImpactSummary => {
+  const nameBreakdown = (breakdown: ImpactBreakdown): NamedImpactBreakdown => ({
+    total: breakdown.total,
+    byCharity: breakdown.byCharity.map((item) => ({
+      ...item,
+      name: charityNames.get(item.charityId) ?? 'Unknown charity',
+    })),
+  });
+
+  return {
+    bought: nameBreakdown(summary.bought),
+    sold: nameBreakdown(summary.sold),
+    total: nameBreakdown(summary.total),
+  };
+};
