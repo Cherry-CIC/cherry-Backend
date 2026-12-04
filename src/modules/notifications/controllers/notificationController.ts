@@ -25,7 +25,8 @@ export const registerDeviceToken = async (req: Request, res: Response): Promise<
     await deviceTokenRepository.register(userId, token, platform);
     ResponseHandler.success(res, { registered: true }, 'Device token registered');
   } catch (err) {
-    ResponseHandler.internalServerError(res, 'Failed to register device token', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to register device token:', err);
+    ResponseHandler.internalServerError(res, 'Failed to register device token');
   }
 };
 
@@ -41,7 +42,8 @@ export const removeDeviceToken = async (req: Request, res: Response): Promise<vo
     const removed = await deviceTokenRepository.remove(userId, token);
     ResponseHandler.success(res, { removed }, 'Device token removed');
   } catch (err) {
-    ResponseHandler.internalServerError(res, 'Failed to remove device token', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to remove device token:', err);
+    ResponseHandler.internalServerError(res, 'Failed to remove device token');
   }
 };
 
@@ -65,7 +67,8 @@ export const listNotifications = async (req: Request, res: Response): Promise<vo
       ResponseHandler.badRequest(res, 'Invalid cursor');
       return;
     }
-    ResponseHandler.internalServerError(res, 'Failed to fetch notifications', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to fetch notifications:', err);
+    ResponseHandler.internalServerError(res, 'Failed to fetch notifications');
   }
 };
 
@@ -84,7 +87,8 @@ export const markNotificationRead = async (req: Request, res: Response): Promise
     }
     ResponseHandler.success(res, { read: true }, 'Notification marked as read');
   } catch (err) {
-    ResponseHandler.internalServerError(res, 'Failed to mark notification as read', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to mark notification as read:', err);
+    ResponseHandler.internalServerError(res, 'Failed to mark notification as read');
   }
 };
 
@@ -98,7 +102,8 @@ export const markAllNotificationsRead = async (req: Request, res: Response): Pro
     const count = await notificationRepository.markAllRead(userId);
     ResponseHandler.success(res, { updated: count }, 'Notifications marked as read');
   } catch (err) {
-    ResponseHandler.internalServerError(res, 'Failed to mark notifications as read', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to mark notifications as read:', err);
+    ResponseHandler.internalServerError(res, 'Failed to mark notifications as read');
   }
 };
 
@@ -112,7 +117,8 @@ export const getUnreadNotificationCount = async (req: Request, res: Response): P
     const count = await notificationRepository.unreadCount(userId);
     ResponseHandler.success(res, { count }, 'Unread notification count fetched');
   } catch (err) {
-    ResponseHandler.internalServerError(res, 'Failed to fetch unread notification count', err instanceof Error ? err.message : 'Unknown error');
+    console.error('Failed to fetch unread notification count:', err);
+    ResponseHandler.internalServerError(res, 'Failed to fetch unread notification count');
   }
 };
 
@@ -135,7 +141,6 @@ export const sendTestResendEmail = async (
     ResponseHandler.internalServerError(
       res,
       'Failed to send Resend test email',
-      err instanceof Error ? err.message : 'Unknown error',
     );
   }
 };

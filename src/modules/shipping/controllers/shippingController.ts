@@ -5,6 +5,7 @@ import { ShipmentRepository } from '../repositories/ShipmentRepository';
 import { OrderRepository } from '../../order/repositories/OrderRepository';
 import { CheckoutShippingService } from '../services/CheckoutShippingService';
 import {
+  isShipmentAwaitingCustomerPickup,
   isShipmentCollectedByCustomer,
   mapSendcloudStatusToShipmentStatus,
 } from '../utils/statusMapper';
@@ -245,11 +246,15 @@ export const handleSendcloudWebhook = async (
         const eventDate = webhookTime(timestamp) ?? new Date();
         const isPickupOrder = order?.deliveryType === 'pickup_point' || shipment.deliveryType === 'pickup_point';
         const isCollected = isPickupOrder && isShipmentCollectedByCustomer(parcel.status?.message);
-        const isPickupReady = isPickupOrder && status === 'delivered' && !isCollected;
+        const isPickupReady = isPickupOrder && (
+          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
+        ) && !isCollected;
         const collectionDeadlineAt = isPickupReady && !shipment.collectionDeadlineAt
           ? new Date(eventDate.getTime() + sendcloudConfig.pickupCollectionWindowHours * 60 * 60 * 1000)
           : undefined;
-        const pickupStatus = isPickupOrder && status === 'delivered'
+        const pickupStatus = isPickupOrder && (
+          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
+        )
           ? isCollected ? 'collected' : 'awaiting_collection'
           : undefined;
         const orderUpdates: Partial<Order> = {
@@ -289,7 +294,7 @@ export const handleSendcloudWebhook = async (
               productName: order.productName,
               shipmentId: shipment.id,
             });
-          } else if (isPickupOrder && status === 'delivered') {
+          } else if (isPickupReady && !isCollected) {
             await sendNotificationEventSafely('pickup_ready_for_collection', {
               userId: order.userId,
               orderId: order.id,
