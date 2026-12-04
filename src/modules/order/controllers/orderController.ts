@@ -16,6 +16,7 @@ import { DisputeRepository } from '../../../disputes/DisputeRepository';
 import { DisputeSubmissionError } from '../../../disputes/Dispute';
 import { OrderFulfillmentService } from '../services/OrderFulfillmentService';
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import { SendcloudService } from '../../shipping/services/SendcloudService';
 
 const getDeliveryState = (
   order: Order,
@@ -165,7 +166,7 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
           status: shipment.status,
           trackingNumber: shipment.trackingNumber ?? null,
           trackingUrl: shipment.trackingUrl ?? null,
-          labelUrl: shipment.labelUrl ?? null,
+          shippingLabelAvailable: Boolean(shipment.labelUrl),
           pickupPoint: shipment.pickupPoint ?? order.pickupPoint,
           deliveredAt: shipment.deliveredAt ?? null,
           createdAt: shipment.createdAt,
@@ -173,6 +174,14 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
         }
       : null,
   };
+};
+
+const mapSaleForSeller = (order: Order, shipment?: Shipment | null) => {
+  const mappedOrder = mapOrderForClient(order, shipment);
+  const { email: _buyerEmail, shipping, ...sellerOrder } = mappedOrder;
+  const { telephone: _buyerTelephone, ...sellerShipping } = shipping;
+
+  return { ...sellerOrder, shipping: sellerShipping };
 };
 
 export const createOrder = async (
@@ -384,7 +393,7 @@ export const getMyOrders = async (
       orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
     );
     const enrichedOrders = orders.map((order, index) =>
-      mapOrderForClient(order, shipments[index]),
+      mapSaleForSeller(order, shipments[index]),
     );
 
     ResponseHandler.success(
@@ -397,6 +406,159 @@ export const getMyOrders = async (
     ResponseHandler.internalServerError(
       res,
       'Failed to fetch orders',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const getMySales = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const firebaseUid = user?.uid;
+
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(
+        res,
+        'User not authenticated',
+        'Authentication required',
+      );
+      return;
+    }
+
+    const orderRepo = new OrderRepository();
+    const shipmentRepo = new ShipmentRepository();
+    const orders = (await orderRepo.getOrdersBySellerId(firebaseUid)).filter(
+      (order) => order.status !== 'pending_payment' && order.status !== 'expired',
+    );
+    const shipments = await Promise.all(
+      orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
+    );
+    const enrichedOrders = orders.map((order, index) =>
+      mapOrderForClient(order, shipments[index]),
+    );
+
+    ResponseHandler.success(
+      res,
+      { orders: enrichedOrders, count: enrichedOrders.length },
+      'Sales fetched successfully',
+    );
+  } catch (err) {
+    console.error('Error fetching seller sales:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch sales',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const getMySaleById = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const firebaseUid = user?.uid;
+
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(
+        res,
+        'User not authenticated',
+        'Authentication required',
+      );
+      return;
+    }
+
+    const orderId = requireSingleParam(req.params.id);
+    if (!orderId) {
+      ResponseHandler.badRequest(res, 'Order ID is required');
+      return;
+    }
+
+    const orderRepo = new OrderRepository();
+    const shipmentRepo = new ShipmentRepository();
+    const order = await orderRepo.getOrderById(orderId);
+
+    if (!order) {
+      ResponseHandler.notFound(
+        res,
+        'Order not found',
+        `Order with ID ${orderId} does not exist`,
+      );
+      return;
+    }
+
+    if (order.sellerId !== firebaseUid) {
+      ResponseHandler.forbidden(
+        res,
+        'Access denied',
+        'You can only view sales for your own listings',
+      );
+      return;
+    }
+
+    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
+
+    ResponseHandler.success(
+      res,
+      { order: mapSaleForSeller(order, shipment) },
+      'Sale fetched successfully',
+    );
+  } catch (err) {
+    console.error('Error fetching seller sale:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch sale',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const downloadMySaleLabel = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const firebaseUid = (req as any).user?.uid;
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(res, 'User not authenticated', 'Authentication required');
+      return;
+    }
+
+    const orderId = requireSingleParam(req.params.id);
+    if (!orderId) {
+      ResponseHandler.badRequest(res, 'Order ID is required');
+      return;
+    }
+
+    const order = await new OrderRepository().getOrderById(orderId);
+    if (!order) {
+      ResponseHandler.notFound(res, 'Order not found');
+      return;
+    }
+    if (order.sellerId !== firebaseUid) {
+      ResponseHandler.forbidden(res, 'Access denied', 'You can only download labels for your own sales');
+      return;
+    }
+
+    const shipment = await new ShipmentRepository().getShipmentByOrderId(order.id);
+    if (!shipment?.labelUrl) {
+      ResponseHandler.notFound(res, 'Shipping QR code is not available yet');
+      return;
+    }
+
+    const pdf = await new SendcloudService().downloadLabelPdf(shipment.labelUrl);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="cherry-${order.id}-shipping-qr.pdf"`);
+    res.status(200).send(pdf);
+  } catch (err) {
+    console.error('Error downloading seller shipping label:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to download shipping label',
       err instanceof Error ? err.message : 'Unknown error',
     );
   }
