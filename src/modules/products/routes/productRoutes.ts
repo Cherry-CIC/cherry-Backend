@@ -5,6 +5,8 @@ import {
   getProductById,
   getProductWithDetails,
   getAllProductsWithDetails,
+  getPublicProductsWithDetails,
+  getPublicProductWithDetails,
   getMyLikedProducts,
   getMyProducts,
   updateProduct,
@@ -320,6 +322,18 @@ router.get(
   authMiddleware,
   validateRequest(productListQuerySchema, 'query'),
   getAllProductsWithDetails,
+);
+
+router.get(
+  '/public',
+  validateRequest(productListQuerySchema, 'query'),
+  getPublicProductsWithDetails,
+);
+
+router.get(
+  '/public/:id/with-details',
+  validateProductId,
+  getPublicProductWithDetails,
 );
 
 router.get(

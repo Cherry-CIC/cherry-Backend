@@ -9,6 +9,8 @@ jest.mock('../services/ServiceFactory', () => ({
 import {
   getAllProducts,
   getAllProductsWithDetails,
+  getPublicProductWithDetails,
+  getPublicProductsWithDetails,
   relistProduct,
   unlistProduct,
 } from '../controllers/productController';
@@ -28,6 +30,7 @@ describe('productController listing status actions', () => {
     relistProduct: jest.fn(),
     getPaginatedProducts: jest.fn(),
     getPaginatedProductsWithDetails: jest.fn(),
+    getPublicProductWithDetails: jest.fn(),
   };
 
   beforeEach(() => {
@@ -223,9 +226,7 @@ describe('productController listing status actions', () => {
       detailsRes,
     );
 
-    expect(
-      productService.getPaginatedProductsWithDetails,
-    ).toHaveBeenCalledWith(
+    expect(productService.getPaginatedProductsWithDetails).toHaveBeenCalledWith(
       { charityId: 'charity-1', limit: 20 },
       'viewer-1',
     );
@@ -243,6 +244,55 @@ describe('productController listing status actions', () => {
             }),
           ],
         },
+      }),
+    );
+  });
+
+  it('allows unauthenticated public product browsing', async () => {
+    const product = {
+      id: 'product-1',
+      name: 'Jacket',
+      price: 10,
+      status: 'active',
+      number: 1,
+    };
+    productService.getPaginatedProductsWithDetails.mockResolvedValue({
+      items: [product],
+      limit: 20,
+      nextCursor: null,
+      hasMore: false,
+    });
+    productService.getPublicProductWithDetails.mockResolvedValue(product);
+
+    const listRes = createResponse();
+    await getPublicProductsWithDetails(
+      { query: { charityId: 'charity-1', limit: 20 } } as any,
+      listRes,
+    );
+
+    expect(listRes.setHeader).toHaveBeenCalledWith(
+      'Cache-Control',
+      'public, max-age=30, stale-while-revalidate=60',
+    );
+    expect(productService.getPaginatedProductsWithDetails).toHaveBeenCalledWith(
+      { charityId: 'charity-1', limit: 20 },
+    );
+    expect(listRes.status).toHaveBeenCalledWith(200);
+
+    const detailRes = createResponse();
+    await getPublicProductWithDetails(
+      { params: { id: 'product-1' } } as any,
+      detailRes,
+    );
+
+    expect(productService.getPublicProductWithDetails).toHaveBeenCalledWith(
+      'product-1',
+    );
+    expect(detailRes.status).toHaveBeenCalledWith(200);
+    expect(detailRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        message: 'Public product with details fetched successfully',
       }),
     );
   });
