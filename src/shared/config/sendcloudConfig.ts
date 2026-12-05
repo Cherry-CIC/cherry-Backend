@@ -29,6 +29,14 @@ const parseVatRate = (): number => {
     : DEFAULT_SHIPPING_VAT_RATE;
 };
 
+const parsePositiveInteger = (
+  value: string | undefined,
+  fallback: number,
+): number => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+
 export const sendcloudConfig = {
   mode: (process.env.SENDCLOUD_MODE || 'live').toLowerCase(),
   labelMode: parseLabelMode(),
@@ -46,6 +54,10 @@ export const sendcloudConfig = {
     process.env.SENDCLOUD_ENFORCED_CARRIER || 'inpost_gb'
   ).toLowerCase(),
   vatRate: parseVatRate(),
+  pickupCollectionWindowHours: parsePositiveInteger(
+    process.env.PICKUP_COLLECTION_WINDOW_HOURS,
+    72,
+  ),
 };
 
 // Validate configuration

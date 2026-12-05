@@ -1,6 +1,7 @@
 import { UserRepository } from '../../auth/repositories/UserRepository';
 import { EmailService } from '../../notifications/services/EmailService';
 import { NotificationService } from '../../notifications/services/NotificationService';
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
 import { ShipmentRepository } from '../../shipping/repositories/ShipmentRepository';
 import { ShipmentService } from '../../shipping/services/ShipmentService';
 import { Shipment } from '../../shipping/models/Shipment';
@@ -132,6 +133,12 @@ export class OrderFulfillmentService {
                 new Error(result.skipReason ?? 'Seller email was not sent'),
               );
             }
+            await sendNotificationEventSafely('order_item_sold', {
+              userId: order.sellerId,
+              orderId,
+              productId: order.productId,
+              productName: order.productName,
+            });
           }
         } catch (error) {
           console.error(`Seller notification failed for order ${orderId}:`, error);
@@ -158,6 +165,12 @@ export class OrderFulfillmentService {
           }
           await this.orderRepository.updateFulfillmentJob(orderId, {
             buyerNotificationCompleted: true,
+          });
+          await sendNotificationEventSafely('order_shipped', {
+            userId: order.userId,
+            orderId,
+            productId: order.productId,
+            productName: order.productName,
           });
         } catch (error) {
           console.error(`Buyer notification failed for order ${orderId}:`, error);

@@ -638,6 +638,23 @@ export class OrderRepository {
     });
   }
 
+  async getOrdersBySellerId(sellerId: string): Promise<Order[]> {
+    const snapshot = await firestore
+      .collection('orders')
+      .where('sellerId', '==', sellerId)
+      .get();
+
+    const orders = snapshot.docs.map((doc) =>
+      this.mapToOrder(doc.id, doc.data()),
+    );
+
+    return orders.sort((a, b) => {
+      const aTime = new Date(a.createdAt).getTime();
+      const bTime = new Date(b.createdAt).getTime();
+      return bTime - aTime;
+    });
+  }
+
   async getOrdersByDateRange(startDate: Date, endDate: Date): Promise<Order[]> {
     const snapshot = await firestore
       .collection('orders')
