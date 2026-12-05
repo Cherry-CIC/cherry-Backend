@@ -1,5 +1,9 @@
 import { SendcloudService } from './SendcloudService';
 import { decimalPriceToPence } from '../../../shared/utils/money';
+import { sendcloudConfig } from '../../../shared/config/sendcloudConfig';
+import {
+  calculateShippingVat,
+} from '../utils/shippingVat';
 
 export interface CheckoutShippingOptionsQuery {
   servicePointId: string;
@@ -24,6 +28,9 @@ export interface NormalizedShippingOption {
   deliveryType: 'home' | 'pickup_point';
   deliveryMethodType: string;
   pricePence: number | null;
+  netPricePence: number | null;
+  vatAmountPence: number | null;
+  vatRate: number | null;
   currency: string;
   carrierCode: string | null;
   carrierName: string | null;
@@ -98,13 +105,22 @@ export class CheckoutShippingService {
       ? 'pickup_point'
       : 'home';
 
+    const netPricePence = decimalPriceToPence(priceAmount);
+    const vat =
+      netPricePence === null
+        ? null
+        : calculateShippingVat(netPricePence, sendcloudConfig.vatRate);
+
     return {
       id: String(option?.id ?? option?.checkout_identifier?.value ?? ''),
       name: option?.title || option?.name || 'Delivery option',
       description: option?.description || undefined,
       deliveryType,
       deliveryMethodType,
-      pricePence: decimalPriceToPence(priceAmount),
+      pricePence: vat?.grossPricePence ?? null,
+      netPricePence: vat?.netPricePence ?? null,
+      vatAmountPence: vat?.vatAmountPence ?? null,
+      vatRate: vat?.vatRate ?? null,
       currency: String(currency).toUpperCase(),
       carrierCode: option?.carrier?.code || option?.carrier_code || null,
       carrierName: option?.carrier?.name || option?.carrier_name || null,
