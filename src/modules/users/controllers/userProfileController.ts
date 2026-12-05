@@ -11,12 +11,7 @@ export const getUserProfile = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  // Authenticated profile responses must never be shared between viewers.
-  res.setHeader('Cache-Control', 'private, no-store');
-  if (!viewerIdFrom(req)) {
-    ResponseHandler.unauthorized(res, 'Authentication required');
-    return;
-  }
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
   try {
     const profile = await new UserProfileService().getUserProfile(
       req.params.userId as string,

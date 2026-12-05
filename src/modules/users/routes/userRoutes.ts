@@ -163,12 +163,10 @@ const router = Router();
  *   get:
  *     summary: View another user's safe profile
  *     description: >-
- *       Requires a Firebase bearer ID token. This is separate from
+ *       Returns the safe public profile fields. This is separate from
  *       /api/auth/profile, which returns the authenticated user's own account
  *       profile. Private account information is never returned here.
  *     tags: [Users]
- *     security:
- *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: userId
@@ -195,12 +193,6 @@ const router = Router();
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/UserProfileError'
- *       '401':
- *         description: Missing or invalid Firebase bearer ID token.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/UserProfileError'
  *       '404':
  *         description: This profile is unavailable. The account's internal state is never disclosed.
  *         content:
@@ -216,7 +208,6 @@ const router = Router();
  */
 router.get(
   '/:userId/profile',
-  authMiddleware,
   validateRequest(userIdParamsSchema, 'params'),
   getUserProfile,
 );
