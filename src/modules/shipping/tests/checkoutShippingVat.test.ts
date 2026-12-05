@@ -1,6 +1,17 @@
 import { CheckoutShippingService } from '../services/CheckoutShippingService';
+import { sendcloudConfig } from '../../../shared/config/sendcloudConfig';
 
 describe('CheckoutShippingService VAT pricing', () => {
+  const originalVatRate = sendcloudConfig.vatRate;
+
+  beforeEach(() => {
+    sendcloudConfig.vatRate = 0.2;
+  });
+
+  afterAll(() => {
+    sendcloudConfig.vatRate = originalVatRate;
+  });
+
   it('returns gross customer pricing and preserves the net breakdown', async () => {
     const sendcloudService = {
       getCheckoutDeliveryOptions: jest.fn().mockResolvedValue([

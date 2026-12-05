@@ -9,7 +9,13 @@ export const calculateShippingVat = (
   netPricePence: number,
   vatRate: number,
 ): ShippingVatBreakdown => {
-  const grossPricePence = Math.round(netPricePence * (1 + vatRate));
+  // Work in ten-thousandths of a pound so positive half-pence round up
+  // deterministically without relying on floating-point multiplication.
+  const rateScale = 10_000;
+  const rateBasisPoints = Math.round(vatRate * rateScale);
+  const grossPricePence = Math.floor(
+    (netPricePence * (rateScale + rateBasisPoints) + rateScale / 2) / rateScale,
+  );
   return {
     netPricePence,
     vatAmountPence: grossPricePence - netPricePence,

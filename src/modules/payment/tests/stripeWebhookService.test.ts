@@ -109,6 +109,32 @@ describe('StripeWebhookService', () => {
     });
   });
 
+  it('preserves non-zero shipping VAT metadata in the payment record', async () => {
+    const outcome = await service.handleEvent(
+      succeededEvent({
+        metadata: {
+          ...checkoutMetadata,
+          shippingFee: '299',
+          shippingNetFee: '249',
+          shippingVatAmount: '50',
+          shippingVatRate: '0.2',
+          totalAmount: '3049',
+        },
+        amount: 3049,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: 'paid' });
+    expect(recordPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shippingFee: 299,
+        shippingNetFee: 249,
+        shippingVatAmount: 50,
+        shippingVatRate: 0.2,
+      }),
+    );
+  });
+
   it('flags a payment whose amount differs from checkout pricing', async () => {
     const outcome = await service.handleEvent(succeededEvent({ amount: 100 }));
 

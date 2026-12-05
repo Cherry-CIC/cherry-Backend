@@ -9,4 +9,13 @@ describe('shipping VAT', () => {
       vatRate: 0.2,
     });
   });
+
+  it('rounds a half-penny gross amount up', () => {
+    expect(calculateShippingVat(90, 0.15)).toEqual({
+      netPricePence: 90,
+      vatAmountPence: 14,
+      grossPricePence: 104,
+      vatRate: 0.15,
+    });
+  });
 });

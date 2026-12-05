@@ -20,7 +20,10 @@ const parseLabelMode = (): SendcloudLabelMode => {
 };
 
 const parseVatRate = (): number => {
-  const value = Number(process.env.SENDCLOUD_VAT_RATE ?? DEFAULT_SHIPPING_VAT_RATE);
+  const rawValue = process.env.SENDCLOUD_VAT_RATE?.trim();
+  if (!rawValue) return DEFAULT_SHIPPING_VAT_RATE;
+
+  const value = Number(rawValue);
   return Number.isFinite(value) && value >= 0 && value <= 1
     ? value
     : DEFAULT_SHIPPING_VAT_RATE;
