@@ -37,13 +37,13 @@ export const getUserProducts = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  // Authenticated product responses must never be shared between viewers.
-  res.setHeader('Cache-Control', 'private, no-store');
   const viewerId = viewerIdFrom(req);
-  if (!viewerId) {
-    ResponseHandler.unauthorized(res, 'Authentication required');
-    return;
-  }
+  res.setHeader(
+    'Cache-Control',
+    viewerId
+      ? 'private, no-store'
+      : 'public, max-age=30, stale-while-revalidate=60',
+  );
   try {
     const page = await new UserProfileService().getUserProducts(
       req.params.userId as string,

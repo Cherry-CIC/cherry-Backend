@@ -132,6 +132,19 @@ describe('Mounted user profile routes', () => {
     expect(response.body.data).not.toHaveProperty('user');
   });
 
+  it('returns the public products page without authentication', async () => {
+    const response = await request(app).get(productsPath);
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe(
+      'public, max-age=30, stale-while-revalidate=60',
+    );
+    expect(verifyToken).not.toHaveBeenCalled();
+    expect(isBlocked).not.toHaveBeenCalled();
+    expect(getUser).toHaveBeenCalledWith('seller-uid');
+    expect(getProducts).toHaveBeenCalledWith('seller-uid', 20, undefined);
+    expect(response.body.data).toEqual({ products: [product] });
+  });
+
   it('returns an empty products page when the viewer blocked the seller', async () => {
     isBlocked.mockResolvedValue(true);
 
@@ -147,13 +160,13 @@ describe('Mounted user profile routes', () => {
     expect(getProducts).not.toHaveBeenCalled();
   });
 
-  it('rejects missing or malformed bearer authentication for products', async () => {
-      for (const header of [undefined, 'Basic token', 'Bearer']) {
-        const pending = request(app).get(productsPath);
-        if (header) pending.set('Authorization', header);
-        const response = await pending;
-        expect(response.status).toBe(401);
-      }
+  it.each(['Basic token', 'Bearer'])(
+    'rejects malformed bearer authentication for products: %s',
+    async (header) => {
+      const response = await request(app)
+        .get(productsPath)
+        .set('Authorization', header);
+      expect(response.status).toBe(401);
       expect(verifyToken).not.toHaveBeenCalled();
       expect(getUser).not.toHaveBeenCalled();
   });
@@ -387,7 +400,7 @@ describe('User profile Swagger', () => {
     expect(profile.tags).toContain('Users');
     expect(products.tags).toContain('Users');
     expect(profile.security).toBeUndefined();
-    expect(products.security).toEqual([{ bearerAuth: [] }]);
+    expect(products.security).toBeUndefined();
     expect(profile.parameters.map(({ name, in: location }) => [name, location])).toEqual([
       ['userId', 'path'],
     ]);
@@ -397,6 +410,12 @@ describe('User profile Swagger', () => {
       ['cursor', 'query'],
     ]);
     expect(Object.keys(profile.responses).sort()).toEqual([
+      '200',
+      '400',
+      '404',
+      '503',
+    ]);
+    expect(Object.keys(products.responses).sort()).toEqual([
       '200',
       '400',
       '404',
