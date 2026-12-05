@@ -123,9 +123,20 @@ export class ShipmentRepository {
         shipmentUpdates.status === 'delivered' && current.get('deliveredAt') == null
           ? { deliveredAt: sendcloudTime ?? new Date() }
           : {};
+      const collectedAtUpdate =
+        shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
+          ? { collectedAt: sendcloudTime ?? new Date() }
+          : {};
+      if (
+        current.get('pickupStatus') === 'collected' &&
+        shipmentUpdates.pickupStatus === 'awaiting_collection'
+      ) {
+        return false;
+      }
       tx.update(shipmentRef, {
         ...Object.fromEntries(Object.entries(shipmentUpdates).filter(([, value]) => value !== undefined)),
         ...deliveredAtUpdate,
+        ...collectedAtUpdate,
         ...(sendcloudTime && { lastTrackingEventMs: sendcloudTime.getTime() }),
         updatedAt: new Date(),
       });
@@ -231,6 +242,8 @@ export class ShipmentRepository {
     const createdAt = (this.toDate(data.createdAt) ?? data.createdAt) as Date;
     const updatedAt = (this.toDate(data.updatedAt) ?? data.updatedAt) as Date;
     const deliveredAt = this.toDate(data.deliveredAt);
+    const collectedAt = this.toDate(data.collectedAt);
+    const collectionDeadlineAt = this.toDate(data.collectionDeadlineAt);
 
     return {
       id,
@@ -245,11 +258,14 @@ export class ShipmentRepository {
       trackingUrl: data.trackingUrl,
       carrier: data.carrier,
       status: data.status,
+      ...(data.pickupStatus ? { pickupStatus: data.pickupStatus } : {}),
       labelUrl: data.labelUrl,
       parcel: data.parcel,
       createdAt,
       updatedAt,
       ...(deliveredAt ? { deliveredAt } : {}),
+      ...(collectedAt ? { collectedAt } : {}),
+      ...(collectionDeadlineAt ? { collectionDeadlineAt } : {}),
     };
   }
 }
