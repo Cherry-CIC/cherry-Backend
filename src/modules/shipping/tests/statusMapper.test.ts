@@ -17,6 +17,7 @@ describe('mapSendcloudStatusToShipmentStatus', () => {
     ['Ready to send', 'announced'],
     ['At customs', 'en_route'],
     ['At sorting centre', 'en_route'],
+    ['Shipment picked up by driver', 'en_route'],
     ['Delivery date changed', 'en_route'],
     ['No label', 'pending'],
   ])('maps "%s" to "%s"', (sendcloudStatus, expected) => {

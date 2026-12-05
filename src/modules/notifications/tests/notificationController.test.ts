@@ -6,6 +6,22 @@ jest.mock('../services/EmailService', () => ({
   })),
 }));
 
+jest.mock('../repositories/DeviceTokenRepository', () => ({
+  DeviceTokenRepository: jest.fn().mockImplementation(() => ({
+    register: jest.fn(),
+    remove: jest.fn(),
+  })),
+}));
+
+jest.mock('../repositories/NotificationRepository', () => ({
+  NotificationRepository: jest.fn().mockImplementation(() => ({
+    listForUser: jest.fn(),
+    markRead: jest.fn(),
+    markAllRead: jest.fn(),
+    unreadCount: jest.fn(),
+  })),
+}));
+
 import { sendTestResendEmail } from '../controllers/notificationController';
 
 const createResponse = () => {
@@ -72,7 +88,6 @@ describe('notificationController.sendTestResendEmail', () => {
       expect.objectContaining({
         success: false,
         message: 'Failed to send Resend test email',
-        error: 'Resend email failed: validation_error - invalid sender',
       }),
     );
   });

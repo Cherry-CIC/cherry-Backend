@@ -4,7 +4,11 @@ import { SendcloudService } from '../services/SendcloudService';
 import { ShipmentRepository } from '../repositories/ShipmentRepository';
 import { OrderRepository } from '../../order/repositories/OrderRepository';
 import { CheckoutShippingService } from '../services/CheckoutShippingService';
-import { mapSendcloudStatusToShipmentStatus } from '../utils/statusMapper';
+import {
+  isShipmentAwaitingCustomerPickup,
+  isShipmentCollectedByCustomer,
+  mapSendcloudStatusToShipmentStatus,
+} from '../utils/statusMapper';
 import { sendcloudWebhookValidator } from '../validators/shippingValidator';
 import { sendcloudConfig } from '../../../shared/config/sendcloudConfig';
 import { PostcodeLookupService } from '../services/postcode/PostcodeLookupService';
@@ -13,11 +17,15 @@ import { PostageSizeRepository } from '../../postage-sizes/repositories/PostageS
 import { UserRepository } from '../../auth/repositories/UserRepository';
 import { EmailService } from '../../notifications/services/EmailService';
 import { Order } from '../../order/model/Order';
+import { Shipment } from '../models/Shipment';
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import { PickupCollectionReminderJobService } from '../../jobs/services/PickupCollectionReminderJobService';
 
 const checkoutShippingService = new CheckoutShippingService();
 const postcodeLookupService = new PostcodeLookupService();
 const userRepo = new UserRepository();
 const ENFORCED_CARRIER = sendcloudConfig.enforcedCarrier;
+const pickupCollectionReminderJobService = new PickupCollectionReminderJobService();
 
 export const saveAddress = async (
   req: Request,
@@ -235,6 +243,20 @@ export const handleSendcloudWebhook = async (
 
         const orderRepo = new OrderRepository();
         const order = await orderRepo.getOrderById(shipment.orderId);
+        const eventDate = webhookTime(timestamp) ?? new Date();
+        const isPickupOrder = order?.deliveryType === 'pickup_point' || shipment.deliveryType === 'pickup_point';
+        const isCollected = isPickupOrder && isShipmentCollectedByCustomer(parcel.status?.message);
+        const isPickupReady = isPickupOrder && (
+          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
+        ) && !isCollected;
+        const collectionDeadlineAt = isPickupReady && !shipment.collectionDeadlineAt
+          ? new Date(eventDate.getTime() + sendcloudConfig.pickupCollectionWindowHours * 60 * 60 * 1000)
+          : undefined;
+        const pickupStatus = isPickupOrder && (
+          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
+        )
+          ? isCollected ? 'collected' : 'awaiting_collection'
+          : undefined;
         const orderUpdates: Partial<Order> = {
           shipmentStatus: status,
           shipmentId: shipment.id,
@@ -252,13 +274,63 @@ export const handleSendcloudWebhook = async (
 
         const updated = await shipmentRepo.applyTrackingEvent(
           shipment,
-          { status, trackingNumber: parcel.tracking_number, trackingUrl: parcel.tracking_url },
+          {
+            status,
+            pickupStatus,
+            collectionDeadlineAt,
+            trackingNumber: parcel.tracking_number,
+            trackingUrl: parcel.tracking_url,
+          },
           orderUpdates,
           webhookTime(timestamp),
         );
 
+        if (updated && order) {
+          if (isPickupOrder && isCollected) {
+            await sendNotificationEventSafely('pickup_collected', {
+              userId: order.userId,
+              orderId: order.id,
+              productId: order.productId,
+              productName: order.productName,
+              shipmentId: shipment.id,
+            });
+          } else if (isPickupReady && !isCollected) {
+            await sendNotificationEventSafely('pickup_ready_for_collection', {
+              userId: order.userId,
+              orderId: order.id,
+              productId: order.productId,
+              productName: order.productName,
+              shipmentId: shipment.id,
+              collectionWindowHours: sendcloudConfig.pickupCollectionWindowHours,
+            });
+            if (updated && collectionDeadlineAt) {
+              await pickupCollectionReminderJobService.schedule(
+                order.id,
+                shipment.id,
+                collectionDeadlineAt,
+              );
+            }
+          } else if (['out_for_delivery', 'delivered', 'exception'].includes(status)) {
+            const eventByStatus: Partial<Record<Shipment['status'], 'shipment_out_for_delivery' | 'shipment_delivered' | 'shipment_exception'>> = {
+              out_for_delivery: 'shipment_out_for_delivery',
+              delivered: 'shipment_delivered',
+              exception: 'shipment_exception',
+            };
+            const event = eventByStatus[status];
+            if (event) {
+              await sendNotificationEventSafely(event, {
+                userId: order.userId,
+                orderId: order.id,
+                productId: order.productId,
+                productName: order.productName,
+                shipmentId: shipment.id,
+              });
+            }
+          }
+        }
+
         if (
-          updated && status === 'delivered' &&
+          updated && status === 'delivered' && !isPickupOrder &&
           order &&
           !order.buyerDeliveryEmailSentAt
         ) {
