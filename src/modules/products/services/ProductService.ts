@@ -269,6 +269,16 @@ export class ProductService {
     };
   }
 
+  async getPublicProductWithDetails(
+    id: string,
+  ): Promise<ProductWithDetails | null> {
+    const product = await this.getVisibleProductWithDetails(id);
+    if (!product || !this.isAvailableForPurchase(product)) {
+      return null;
+    }
+    return product;
+  }
+
   async getAllProductsWithDetails(): Promise<ProductWithDetails[]> {
     const products = await this.productRepo.getAll();
     return this.enrichProductsWithDetails(products);
@@ -351,14 +361,19 @@ export class ProductService {
     uid: string,
   ): Promise<void> {
     const configuredBucket = this.mediaBucket;
-    const paths = [...new Set(
-      imageUrls
-        .map((url) => this.storagePathForOwnedMedia(url, uid, configuredBucket?.name))
-        .filter((path): path is string => path !== null),
-    )];
+    const paths = [
+      ...new Set(
+        imageUrls
+          .map((url) =>
+            this.storagePathForOwnedMedia(url, uid, configuredBucket?.name),
+          )
+          .filter((path): path is string => path !== null),
+      ),
+    ];
     if (paths.length === 0) return;
 
-    const bucket = configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
+    const bucket =
+      configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
 
     const results = await Promise.allSettled(
       paths.map((path) => bucket.file(path).delete()),
@@ -613,7 +628,9 @@ export class ProductService {
       if (items.length >= limit) {
         const lastItem = items[items.length - 1];
         const moreAvailable = page.hasMore || hasUnconsumedMatch;
-        const lastCursor = page.cursors?.find((cursor) => cursor.id === lastItem.id);
+        const lastCursor = page.cursors?.find(
+          (cursor) => cursor.id === lastItem.id,
+        );
         return {
           items,
           limit,
@@ -697,7 +714,10 @@ export class ProductService {
         return false;
       }
 
-      if (!options.includeModerationHidden && this.isModerationHidden(product)) {
+      if (
+        !options.includeModerationHidden &&
+        this.isModerationHidden(product)
+      ) {
         return false;
       }
 
@@ -794,10 +814,12 @@ export class ProductService {
     return Buffer.from(
       JSON.stringify({
         createdAt: this.requireProductCreatedAt(product).toISOString(),
-        ...(timestamp instanceof Timestamp ? {
-          createdAtSeconds: timestamp.seconds,
-          createdAtNanoseconds: timestamp.nanoseconds,
-        } : {}),
+        ...(timestamp instanceof Timestamp
+          ? {
+              createdAtSeconds: timestamp.seconds,
+              createdAtNanoseconds: timestamp.nanoseconds,
+            }
+          : {}),
         id: product.id,
         signature: this.buildQuerySignature(query, viewerId),
       }),

@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { authMiddleware } from '../../../shared/middleware/authMiddleWare';
+import {
+  authMiddleware,
+  optionalAuthMiddleware,
+} from '../../../shared/middleware/authMiddleWare';
 import { validateRequest } from '../../../shared/middleware/validateRequest';
 import {
   getUserProducts,
@@ -163,12 +166,10 @@ const router = Router();
  *   get:
  *     summary: View another user's safe profile
  *     description: >-
- *       Requires a Firebase bearer ID token. This is separate from
+ *       Returns the safe public profile fields. This is separate from
  *       /api/auth/profile, which returns the authenticated user's own account
  *       profile. Private account information is never returned here.
  *     tags: [Users]
- *     security:
- *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: userId
@@ -195,12 +196,6 @@ const router = Router();
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/UserProfileError'
- *       '401':
- *         description: Missing or invalid Firebase bearer ID token.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/UserProfileError'
  *       '404':
  *         description: This profile is unavailable. The account's internal state is never disclosed.
  *         content:
@@ -216,7 +211,6 @@ const router = Router();
  */
 router.get(
   '/:userId/profile',
-  authMiddleware,
   validateRequest(userIdParamsSchema, 'params'),
   getUserProfile,
 );
@@ -227,15 +221,14 @@ router.get(
  *   get:
  *     summary: View another user's visible products
  *     description: >-
- *       Requires a Firebase bearer ID token. Only the requested user's active,
+ *       Returns the requested user's active,
  *       in-stock and permitted listings are returned. Legacy listings with a
  *       missing status remain eligible when they have positive stock; explicit
  *       restrictive or unknown states are excluded. Products use an explicit
- *       safe-field allowlist. Ordering is createdAt descending, then Firestore
- *       document ID descending.
+ *       safe-field allowlist. Authentication is optional; authenticated viewers
+ *       also receive their block-list filtering. Ordering is createdAt
+ *       descending, then Firestore document ID descending.
  *     tags: [Users]
- *     security:
- *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: userId
@@ -255,7 +248,7 @@ router.get(
  *           default: 20
  *       - in: query
  *         name: cursor
- *         description: Opaque nextCursor from this user's previous products page, for this authenticated viewer. Do not parse or modify it.
+ *         description: Opaque nextCursor from this user's previous products page. Do not parse or modify it.
  *         schema:
  *           type: string
  *           minLength: 40
@@ -295,12 +288,6 @@ router.get(
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/UserProfileError'
- *       '401':
- *         description: Missing or invalid Firebase bearer ID token.
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/UserProfileError'
  *       '404':
  *         description: This profile is unavailable. The account's internal state is never disclosed.
  *         content:
@@ -316,7 +303,7 @@ router.get(
  */
 router.get(
   '/:userId/products',
-  authMiddleware,
+  optionalAuthMiddleware,
   validateRequest(userIdParamsSchema, 'params'),
   validateRequest(userProductsQuerySchema, 'query'),
   getUserProducts,

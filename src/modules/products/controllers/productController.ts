@@ -222,6 +222,81 @@ export const getAllProductsWithDetails = async (
   }
 };
 
+export const getPublicProductsWithDetails = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=30, stale-while-revalidate=60',
+  );
+
+  try {
+    const productService = ServiceFactory.getProductService();
+    const query = req.query as unknown as ProductListQuery;
+    const result = await productService.getPaginatedProductsWithDetails(query);
+    sendPaginatedProductsResponse(
+      res,
+      result.items,
+      result.limit,
+      result.nextCursor,
+      result.hasMore,
+      'Public products with details fetched successfully',
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Invalid cursor') {
+      ResponseHandler.badRequest(res, 'Invalid cursor', err.message);
+      return;
+    }
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch public products',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const getPublicProductWithDetails = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=30, stale-while-revalidate=60',
+  );
+
+  try {
+    const productService = ServiceFactory.getProductService();
+    const id = requireSingleParam(req.params.id);
+    if (!id) {
+      ResponseHandler.badRequest(res, 'Product ID is required');
+      return;
+    }
+
+    const product = await productService.getPublicProductWithDetails(id);
+    if (!product) {
+      ResponseHandler.notFound(
+        res,
+        'Product not found',
+        `Product with ID ${id} does not exist or is not available`,
+      );
+      return;
+    }
+
+    ResponseHandler.success(
+      res,
+      withSecurityFee(product),
+      'Public product with details fetched successfully',
+    );
+  } catch (err) {
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch public product details',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
 export const getMyProducts = async (
   req: Request,
   res: Response,

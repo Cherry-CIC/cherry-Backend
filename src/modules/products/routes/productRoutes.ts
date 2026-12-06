@@ -5,6 +5,8 @@ import {
   getProductById,
   getProductWithDetails,
   getAllProductsWithDetails,
+  getPublicProductsWithDetails,
+  getPublicProductWithDetails,
   getMyLikedProducts,
   getMyProducts,
   updateProduct,
@@ -320,6 +322,98 @@ router.get(
   authMiddleware,
   validateRequest(productListQuerySchema, 'query'),
   getAllProductsWithDetails,
+);
+
+router.get(
+  '/public',
+  validateRequest(productListQuerySchema, 'query'),
+  getPublicProductsWithDetails,
+);
+
+/**
+ * @swagger
+ * /api/products/public:
+ *   get:
+ *     summary: Get public products with details
+ *     description: Returns active, available products with populated category, charity, and postage details. Authentication is not required.
+ *     tags: [Products]
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 50
+ *           default: 20
+ *       - in: query
+ *         name: cursor
+ *         schema:
+ *           type: string
+ *         description: Cursor returned by the previous response.
+ *       - in: query
+ *         name: search
+ *         schema:
+ *           type: string
+ *         description: Case-insensitive product search.
+ *       - in: query
+ *         name: categoryId
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: charityId
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: size
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: quality
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: minPrice
+ *         schema:
+ *           type: number
+ *       - in: query
+ *         name: maxPrice
+ *         schema:
+ *           type: number
+ *     responses:
+ *       200:
+ *         description: Paginated public products with details.
+ *       400:
+ *         description: Invalid query or cursor.
+ *       500:
+ *         description: Server error.
+ */
+
+/**
+ * @swagger
+ * /api/products/public/{id}/with-details:
+ *   get:
+ *     summary: Get a public product with details
+ *     description: Returns an available product with populated category, charity, and postage details. Authentication is not required.
+ *     tags: [Products]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Product ID.
+ *     responses:
+ *       200:
+ *         description: Public product with details.
+ *       404:
+ *         description: Product not found or not available.
+ *       500:
+ *         description: Server error.
+ */
+router.get(
+  '/public/:id/with-details',
+  validateProductId,
+  getPublicProductWithDetails,
 );
 
 router.get(
