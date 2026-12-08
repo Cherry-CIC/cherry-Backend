@@ -26,6 +26,7 @@ const getDeliveryState = (
   | 'preparing'
   | 'shipped'
   | 'out_for_delivery'
+  | 'awaiting_collection'
   | 'awaiting_confirmation'
   | 'confirmed'
   | 'disputed'
@@ -52,6 +53,10 @@ const getDeliveryState = (
     return 'failed';
   }
 
+  if (shipment?.pickupStatus === 'awaiting_collection') {
+    return 'awaiting_collection';
+  }
+
   if (order.shipmentStatus === 'out_for_delivery') {
     return 'out_for_delivery';
   }
@@ -76,6 +81,7 @@ const getDeliveryLabel = (
     | 'preparing'
     | 'shipped'
     | 'out_for_delivery'
+    | 'awaiting_collection'
     | 'awaiting_confirmation'
     | 'confirmed'
     | 'disputed'
@@ -92,6 +98,8 @@ const getDeliveryLabel = (
       return 'On the way';
     case 'out_for_delivery':
       return 'Out for delivery';
+    case 'awaiting_collection':
+      return 'Ready to collect';
     case 'awaiting_confirmation':
       return 'Awaiting your confirmation';
     case 'confirmed':
@@ -164,10 +172,13 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
           provider: shipment.provider ?? null,
           carrier: shipment.carrier ?? null,
           status: shipment.status,
+          pickupStatus: shipment.pickupStatus ?? null,
           trackingNumber: shipment.trackingNumber ?? null,
           trackingUrl: shipment.trackingUrl ?? null,
           shippingLabelAvailable: Boolean(shipment.labelUrl),
           pickupPoint: shipment.pickupPoint ?? order.pickupPoint,
+          collectionDeadlineAt: shipment.collectionDeadlineAt ?? null,
+          collectedAt: shipment.collectedAt ?? null,
           deliveredAt: shipment.deliveredAt ?? null,
           createdAt: shipment.createdAt,
           updatedAt: shipment.updatedAt,
