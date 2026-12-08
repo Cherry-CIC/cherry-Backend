@@ -42,6 +42,10 @@ const router = Router();
  *           type: string
  *           enum: [pending, announced, en_route, out_for_delivery, delivered, exception, cancelled]
  *           example: "en_route"
+ *         pickupStatus:
+ *           type: string
+ *           enum: [awaiting_collection, collected, expired, returned]
+ *           nullable: true
  *         trackingNumber:
  *           type: string
  *           nullable: true
@@ -53,6 +57,14 @@ const router = Router();
  *           example: true
  *         pickupPoint:
  *           type: object
+ *           nullable: true
+ *         collectionDeadlineAt:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
+ *         collectedAt:
+ *           type: string
+ *           format: date-time
  *           nullable: true
  *         deliveredAt:
  *           type: string
@@ -94,7 +106,7 @@ const router = Router();
  *           example: "en_route"
  *         deliveryState:
  *           type: string
- *           enum: [pending, preparing, shipped, out_for_delivery, awaiting_confirmation, confirmed, disputed, delivered, failed, cancelled]
+ *           enum: [pending, preparing, shipped, out_for_delivery, awaiting_collection, awaiting_confirmation, confirmed, disputed, delivered, failed, cancelled]
  *           example: "shipped"
  *         deliveryLabel:
  *           type: string
