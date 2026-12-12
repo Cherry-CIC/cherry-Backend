@@ -11,7 +11,7 @@ export const getUserProfile = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const profile = await new UserProfileService().getUserProfile(
       req.params.userId as string,
@@ -20,6 +20,7 @@ export const getUserProfile = async (
       ResponseHandler.notFound(res, 'This profile is unavailable');
       return;
     }
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     ResponseHandler.data(res, profile);
   } catch {
     // Fixed metadata only: never log UIDs, tokens, documents or raw exceptions.
@@ -38,12 +39,8 @@ export const getUserProducts = async (
   res: Response,
 ): Promise<void> => {
   const viewerId = viewerIdFrom(req);
-  res.setHeader(
-    'Cache-Control',
-    viewerId
-      ? 'private, no-store'
-      : 'public, max-age=30, stale-while-revalidate=60',
-  );
+  // Guests and signed-in buyers share this URL, but their block filters differ.
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const page = await new UserProfileService().getUserProducts(
       req.params.userId as string,

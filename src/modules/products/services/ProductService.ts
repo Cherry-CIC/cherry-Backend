@@ -272,11 +272,10 @@ export class ProductService {
   async getPublicProductWithDetails(
     id: string,
   ): Promise<ProductWithDetails | null> {
-    const product = await this.getVisibleProductWithDetails(id);
-    if (!product || !this.isAvailableForPurchase(product)) {
-      return null;
-    }
-    return product;
+    const product = await this.productRepo.getById(id, true);
+    if (!product) return null;
+    const [details] = await this.enrichProductsWithDetails([product]);
+    return details;
   }
 
   async getAllProductsWithDetails(): Promise<ProductWithDetails[]> {
@@ -290,7 +289,7 @@ export class ProductService {
   ): Promise<PaginatedResult<ProductWithDetails>> {
     const paginated = await this.getProductPage(
       query,
-      { availableOnly: true },
+      { availableOnly: true, publicOnly: viewerId === undefined },
       viewerId,
     );
     const items = await this.enrichProductsWithDetails(paginated.items);
@@ -602,11 +601,9 @@ export class ProductService {
     let scannedProducts = 0;
 
     do {
-      const page = await this.productRepo.getPageByFilters(
-        normalizedQuery,
-        limit,
-        pageCursor,
-      );
+      const page = options.publicOnly
+        ? await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor, true)
+        : await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor);
       scannedPages += 1;
       scannedProducts += page.items.length;
 
@@ -1017,6 +1014,7 @@ export interface ProductListQuery extends ProductListFilters {
 
 interface ProductPageOptions {
   availableOnly?: boolean;
+  publicOnly?: boolean;
   includeModerationHidden?: boolean;
   blockedCharityIds?: Set<string>;
 }

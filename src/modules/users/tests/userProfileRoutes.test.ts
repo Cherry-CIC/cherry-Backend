@@ -136,7 +136,7 @@ describe('Mounted user profile routes', () => {
     const response = await request(app).get(productsPath);
     expect(response.status).toBe(200);
     expect(response.headers['cache-control']).toBe(
-      'public, max-age=30, stale-while-revalidate=60',
+      'private, no-store',
     );
     expect(verifyToken).not.toHaveBeenCalled();
     expect(isBlocked).not.toHaveBeenCalled();
@@ -305,6 +305,7 @@ describe('Mounted user profile routes', () => {
           ? await request(app).get(path)
           : await authenticated(path);
       expect(response.status).toBe(503);
+      expect(response.headers['cache-control']).toContain('no-store');
       expect(response.body).toEqual({
         success: false,
         message: responseMessage,
@@ -399,8 +400,10 @@ describe('User profile Swagger', () => {
     const products = spec.paths['/api/users/{userId}/products'].get;
     expect(profile.tags).toContain('Users');
     expect(products.tags).toContain('Users');
-    expect(profile.security).toBeUndefined();
-    expect(products.security).toBeUndefined();
+    expect(profile.security).toEqual([]);
+    expect(products.security).toEqual([{}, { bearerAuth: [] }]);
+    expect(spec.paths['/api/products/public'].get.security).toEqual([]);
+    expect(spec.paths['/api/products/public/{id}/with-details'].get.security).toEqual([]);
     expect(profile.parameters.map(({ name, in: location }) => [name, location])).toEqual([
       ['userId', 'path'],
     ]);
@@ -418,6 +421,7 @@ describe('User profile Swagger', () => {
     expect(Object.keys(products.responses).sort()).toEqual([
       '200',
       '400',
+      '401',
       '404',
       '503',
     ]);

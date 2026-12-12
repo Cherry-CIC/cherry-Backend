@@ -255,6 +255,10 @@ describe('productController listing status actions', () => {
       price: 10,
       status: 'active',
       number: 1,
+      moderationStatus: 'approved',
+      moderationReason: 'private reason',
+      moderationUpdatedBy: 'staff',
+      charity: { id: 'charity-1', name: 'Charity', contactEmail: 'private' },
     };
     productService.getPaginatedProductsWithDetails.mockResolvedValue({
       items: [product],
@@ -272,7 +276,7 @@ describe('productController listing status actions', () => {
 
     expect(listRes.setHeader).toHaveBeenCalledWith(
       'Cache-Control',
-      'public, max-age=30, stale-while-revalidate=60',
+      'no-store',
     );
     expect(productService.getPaginatedProductsWithDetails).toHaveBeenCalledWith(
       { charityId: 'charity-1', limit: 20 },
@@ -289,11 +293,32 @@ describe('productController listing status actions', () => {
       'product-1',
     );
     expect(detailRes.status).toHaveBeenCalledWith(200);
+    const item = listRes.json.mock.calls[0][0].data.products[0];
+    expect(item).toEqual(detailRes.json.mock.calls[0][0].data);
+    expect(item.securityFee).toBe(1);
+    expect(item.description).toBe('');
+    expect(item.charity.name).toBe('Charity');
+    expect(item.charity).not.toHaveProperty('contactEmail');
+    expect(item).not.toHaveProperty('moderationReason');
+    expect(item).not.toHaveProperty('moderationUpdatedBy');
     expect(detailRes.json).toHaveBeenCalledWith(
       expect.objectContaining({
         success: true,
         message: 'Public product with details fetched successfully',
       }),
     );
+  });
+
+  it('keeps public listing errors out of caches and hides internal errors', async () => {
+    const failure = new Error('private database details');
+    productService.getPaginatedProductsWithDetails.mockRejectedValueOnce(failure);
+    productService.getPublicProductWithDetails.mockRejectedValueOnce(failure);
+    for (const handler of [getPublicProductsWithDetails, getPublicProductWithDetails]) {
+      const res = createResponse();
+      await handler({ query: {}, params: { id: 'product-1' } } as any, res);
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.setHeader).toHaveBeenLastCalledWith('Cache-Control', 'no-store');
+      expect(JSON.stringify(res.json.mock.calls)).not.toContain(failure.message);
+    }
   });
 });

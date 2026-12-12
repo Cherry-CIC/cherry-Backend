@@ -334,6 +334,7 @@ router.get(
  * @swagger
  * /api/products/public:
  *   get:
+ *     security: []
  *     summary: Get public products with details
  *     description: Returns active, available products with populated category, charity, and postage details. Authentication is not required.
  *     tags: [Products]
@@ -392,6 +393,7 @@ router.get(
  * @swagger
  * /api/products/public/{id}/with-details:
  *   get:
+ *     security: []
  *     summary: Get a public product with details
  *     description: Returns an available product with populated category, charity, and postage details. Authentication is not required.
  *     tags: [Products]

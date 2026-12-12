@@ -8,6 +8,7 @@ import { ResponseHandler } from '../../../shared/utils/responseHandler';
 import { requireSingleParam } from '../../../shared/utils/requestParam';
 import { calculateSecurityFeePence } from '../../../shared/config/checkoutConfig';
 import { gbpToPence } from '../../../shared/utils/money';
+import { publicListing } from '../../../shared/utils/publicListing';
 import { ProductListQuery } from '../services/ProductService';
 
 const withSecurityFee = <T extends { price: number }>(product: T) => ({
@@ -226,10 +227,7 @@ export const getPublicProductsWithDetails = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  res.setHeader(
-    'Cache-Control',
-    'public, max-age=30, stale-while-revalidate=60',
-  );
+  res.setHeader('Cache-Control', 'no-store');
 
   try {
     const productService = ServiceFactory.getProductService();
@@ -237,7 +235,7 @@ export const getPublicProductsWithDetails = async (
     const result = await productService.getPaginatedProductsWithDetails(query);
     sendPaginatedProductsResponse(
       res,
-      result.items,
+      result.items.map(publicListing),
       result.limit,
       result.nextCursor,
       result.hasMore,
@@ -251,7 +249,6 @@ export const getPublicProductsWithDetails = async (
     ResponseHandler.internalServerError(
       res,
       'Failed to fetch public products',
-      err instanceof Error ? err.message : 'Unknown error',
     );
   }
 };
@@ -260,10 +257,7 @@ export const getPublicProductWithDetails = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  res.setHeader(
-    'Cache-Control',
-    'public, max-age=30, stale-while-revalidate=60',
-  );
+  res.setHeader('Cache-Control', 'no-store');
 
   try {
     const productService = ServiceFactory.getProductService();
@@ -285,14 +279,13 @@ export const getPublicProductWithDetails = async (
 
     ResponseHandler.success(
       res,
-      withSecurityFee(product),
+      withSecurityFee(publicListing(product)),
       'Public product with details fetched successfully',
     );
   } catch (err) {
     ResponseHandler.internalServerError(
       res,
       'Failed to fetch public product details',
-      err instanceof Error ? err.message : 'Unknown error',
     );
   }
 };

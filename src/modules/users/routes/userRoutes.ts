@@ -164,6 +164,7 @@ const router = Router();
  * @swagger
  * /api/users/{userId}/profile:
  *   get:
+ *     security: []
  *     summary: View another user's safe profile
  *     description: >-
  *       Returns the safe public profile fields. This is separate from
@@ -219,10 +220,13 @@ router.get(
  * @swagger
  * /api/users/{userId}/products:
  *   get:
+ *     security:
+ *       - {}
+ *       - bearerAuth: []
  *     summary: View another user's visible products
  *     description: >-
- *       Returns the requested user's active,
- *       in-stock and permitted listings are returned. Legacy listings with a
+ *       Returns the requested user's active, in-stock and permitted listings.
+ *       Legacy listings with a
  *       missing status remain eligible when they have positive stock; explicit
  *       restrictive or unknown states are excluded. Products use an explicit
  *       safe-field allowlist. Authentication is optional; authenticated viewers
@@ -284,6 +288,12 @@ router.get(
  *               meta: {limit: 20, nextCursor: null, hasMore: false}
  *       '400':
  *         description: Invalid identifier, page size, malformed, expired or incorrectly scoped cursor.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/UserProfileError'
+ *       '401':
+ *         description: Invalid or expired credentials supplied.
  *         content:
  *           application/json:
  *             schema:
