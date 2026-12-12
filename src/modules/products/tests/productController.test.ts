@@ -1,14 +1,17 @@
 const mockGetProductService = jest.fn();
+const mockGetRecommendationService = jest.fn();
 
 jest.mock('../services/ServiceFactory', () => ({
   ServiceFactory: {
     getProductService: mockGetProductService,
+    getRecommendationService: mockGetRecommendationService,
   },
 }));
 
 import {
   getAllProducts,
   getAllProductsWithDetails,
+  getRecommendedProducts,
   relistProduct,
   unlistProduct,
 } from '../controllers/productController';
@@ -246,4 +249,125 @@ describe('productController listing status actions', () => {
       }),
     );
   });
+});
+
+describe('productController.getRecommendedProducts', () => {
+  const recommendationService = { getRecommendedPage: jest.fn() };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetRecommendationService.mockReturnValue(recommendationService);
+  });
+
+  it("returns the user's recommended page in the usual shape", async () => {
+    recommendationService.getRecommendedPage.mockResolvedValue({
+      items: [{ id: 'product-1', price: 5 }],
+      limit: 20,
+      nextCursor: 'eyJwb3NpdGlvbiI6MjB9',
+      hasMore: true,
+    });
+    const req: any = { user: { uid: 'buyer-1' }, query: { limit: 20 } };
+    const res = createResponse();
+
+    await getRecommendedProducts(req, res);
+
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, no-store',
+    );
+    expect(recommendationService.getRecommendedPage).toHaveBeenCalledWith(
+      'buyer-1',
+      { limit: 20 },
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: { products: [expect.objectContaining({ id: 'product-1' })] },
+        meta: {
+          limit: 20,
+          nextCursor: 'eyJwb3NpdGlvbiI6MjB9',
+          hasMore: true,
+        },
+      }),
+    );
+  });
+
+  it('answers 410 when the feed expired, so the app loads page 1 again', async () => {
+    recommendationService.getRecommendedPage.mockRejectedValue(
+      new Error('Feed expired'),
+    );
+    const req: any = { user: { uid: 'buyer-1' }, query: { cursor: 'old' } };
+    const res = createResponse();
+
+    await getRecommendedProducts(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(410);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, message: 'Feed expired' }),
+    );
+  });
+
+  // Only "Feed expired" may answer 410. The app loads page 1 again on a 410,
+  // so a server error answered as 410 would make it reload over and over.
+  // The header is checked on every failure too, not just on success.
+  it.each([
+    {
+      what: 'a broken cursor',
+      thrown: new Error('Invalid cursor'),
+      status: 400,
+      body: { message: 'Invalid cursor' },
+    },
+    {
+      what: 'an expired feed',
+      thrown: new Error('Feed expired'),
+      status: 410,
+      body: { message: 'Feed expired' },
+    },
+    {
+      what: 'another error that happens to say "expired"',
+      thrown: new Error('Auth token expired'),
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Auth token expired',
+      },
+    },
+    {
+      what: 'a server error',
+      thrown: new Error('Firestore down'),
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Firestore down',
+      },
+    },
+    {
+      what: 'something thrown that is not an Error',
+      thrown: 'boom',
+      status: 500,
+      body: {
+        message: 'Failed to fetch recommended products',
+        error: 'Unknown error',
+      },
+    },
+  ])(
+    'answers $status for $what, and stops it being cached',
+    async ({ thrown, status, body }) => {
+      recommendationService.getRecommendedPage.mockRejectedValue(thrown);
+      const req: any = { user: { uid: 'buyer-1' }, query: {} };
+      const res = createResponse();
+
+      await getRecommendedProducts(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: false, ...body }),
+      );
+      expect(res.setHeader).toHaveBeenCalledWith(
+        'Cache-Control',
+        'private, no-store',
+      );
+    },
+  );
 });

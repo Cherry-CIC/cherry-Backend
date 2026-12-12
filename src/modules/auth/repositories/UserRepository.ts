@@ -2,6 +2,7 @@ import { firestore, admin } from '../../../shared/config/firebaseConfig';
 import { User } from '../model/User';
 import { Timestamp, FieldValue, WriteBatch } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
+import { RECOMMENDED_FEEDS_COLLECTION } from '../../products/repositories/RecommendedFeedRepository';
 
 const DELETED_USER_MARKER = 'deleted_user';
 const DELETED_EMAIL_MARKER = 'deleted@anonymous.invalid';
@@ -307,6 +308,13 @@ export class UserRepository {
       .where('userId', '==', firebaseUid)
       .get();
 
+    // Their saved Home feed orders. The privacy notice says these temporary
+    // records are deleted with the account.
+    const recommendedFeedsSnapshot = await this.db
+      .collection(RECOMMENDED_FEEDS_COLLECTION)
+      .where('userId', '==', firebaseUid)
+      .get();
+
     const orderIds = ordersSnapshot.docs.map((doc) => doc.id);
     const soldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     const unsoldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
@@ -364,6 +372,7 @@ export class UserRepository {
       ...unsoldProductDocs.map((doc) => doc.ref),
       ...likesSnapshot.docs.map((doc) => doc.ref),
       ...charityLikesSnapshot.docs.map((doc) => doc.ref),
+      ...recommendedFeedsSnapshot.docs.map((doc) => doc.ref),
     ];
 
     for (const refs of chunk(deleteDocRefs, FIRESTORE_BATCH_LIMIT)) {

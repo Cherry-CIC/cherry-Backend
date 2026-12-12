@@ -30,6 +30,11 @@ When a user deletes their account:
 - Delete all like documents for the user
 - Decrement the affected product `likes` counters so product totals remain accurate
 
+### `recommended_feeds`
+
+- Delete all saved Home feed orders for the user
+- These are temporary anyway: each is only used for an hour, then deleted by a Firestore TTL policy on `expiresAt` and by the feed's own clean-up
+
 ### `products`
 
 - If a product is unsold and not referenced by a retained order:
