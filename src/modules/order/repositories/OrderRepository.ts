@@ -45,6 +45,9 @@ export type CreatePendingOrderInput = Pick<
   | 'email'
   | 'productAmount'
   | 'shippingFee'
+  | 'shippingNetFee'
+  | 'shippingVatAmount'
+  | 'shippingVatRate'
   | 'securityFee'
   | 'totalAmount'
   | 'currency'
@@ -73,6 +76,9 @@ export interface VerifiedOrderPayment {
   shippingWeight: number;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee?: number;
+  shippingVatAmount?: number;
+  shippingVatRate?: number;
   securityFee: number;
   totalAmount: number;
   currency: 'GBP';
@@ -453,12 +459,21 @@ export class OrderRepository {
     order: Record<string, any>,
     payment: VerifiedOrderPayment,
   ): boolean {
+    const orderShippingNetFee = order.shippingNetFee ?? order.shippingFee;
+    const orderShippingVatAmount = order.shippingVatAmount ?? 0;
+    const orderShippingVatRate = order.shippingVatRate ?? 0;
+    const paymentShippingNetFee = payment.shippingNetFee ?? payment.shippingFee;
+    const paymentShippingVatAmount = payment.shippingVatAmount ?? 0;
+    const paymentShippingVatRate = payment.shippingVatRate ?? 0;
     return (
       order.sellerId === payment.sellerId &&
       order.charityId === payment.charityId &&
       order.productId === payment.productId &&
       order.productAmount === payment.productAmount &&
       order.shippingFee === payment.shippingFee &&
+      orderShippingNetFee === paymentShippingNetFee &&
+      orderShippingVatAmount === paymentShippingVatAmount &&
+      orderShippingVatRate === paymentShippingVatRate &&
       order.securityFee === payment.securityFee &&
       order.totalAmount === payment.totalAmount &&
       order.currency === payment.currency &&
@@ -639,6 +654,23 @@ export class OrderRepository {
         (productId): productId is string => typeof productId === 'string',
       );
     return [...new Set(productIds)];
+  }
+
+  async getOrdersBySellerId(sellerId: string): Promise<Order[]> {
+    const snapshot = await firestore
+      .collection('orders')
+      .where('sellerId', '==', sellerId)
+      .get();
+
+    const orders = snapshot.docs.map((doc) =>
+      this.mapToOrder(doc.id, doc.data()),
+    );
+
+    return orders.sort((a, b) => {
+      const aTime = new Date(a.createdAt).getTime();
+      const bTime = new Date(b.createdAt).getTime();
+      return bTime - aTime;
+    });
   }
 
   async getOrdersByDateRange(startDate: Date, endDate: Date): Promise<Order[]> {

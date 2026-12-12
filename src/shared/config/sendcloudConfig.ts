@@ -2,6 +2,8 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+export const DEFAULT_SHIPPING_VAT_RATE = 0.2;
+
 type SendcloudLabelMode = 'off' | 'test' | 'live';
 
 const parseLabelMode = (): SendcloudLabelMode => {
@@ -15,6 +17,24 @@ const parseLabelMode = (): SendcloudLabelMode => {
     `Invalid SENDCLOUD_LABEL_MODE "${value}". Falling back to test labels.`,
   );
   return 'test';
+};
+
+const parseVatRate = (): number => {
+  const rawValue = process.env.SENDCLOUD_VAT_RATE?.trim();
+  if (!rawValue) return DEFAULT_SHIPPING_VAT_RATE;
+
+  const value = Number(rawValue);
+  return Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : DEFAULT_SHIPPING_VAT_RATE;
+};
+
+const parsePositiveInteger = (
+  value: string | undefined,
+  fallback: number,
+): number => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
 export const sendcloudConfig = {
@@ -33,6 +53,11 @@ export const sendcloudConfig = {
   enforcedCarrier: (
     process.env.SENDCLOUD_ENFORCED_CARRIER || 'inpost_gb'
   ).toLowerCase(),
+  vatRate: parseVatRate(),
+  pickupCollectionWindowHours: parsePositiveInteger(
+    process.env.PICKUP_COLLECTION_WINDOW_HOURS,
+    72,
+  ),
 };
 
 // Validate configuration

@@ -12,6 +12,9 @@ export interface CheckoutPaymentDetails {
   shippingWeight: number;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee: number;
+  shippingVatAmount: number;
+  shippingVatRate: number;
   securityFee: number;
   totalAmount: number;
 }
@@ -38,6 +41,18 @@ export const parseCheckoutPaymentIntent = (
     'productAmount',
   );
   const shippingFee = parseMetadataInteger(metadata.shippingFee, 'shippingFee');
+  const shippingNetFee = parseMetadataInteger(
+    metadata.shippingNetFee ?? metadata.shippingFee,
+    'shippingNetFee',
+  );
+  const shippingVatAmount = parseMetadataInteger(
+    metadata.shippingVatAmount ?? '0',
+    'shippingVatAmount',
+  );
+  const shippingVatRate = Number(metadata.shippingVatRate ?? '0');
+  if (!Number.isFinite(shippingVatRate) || shippingVatRate < 0) {
+    throw new Error('Payment metadata shippingVatRate is invalid');
+  }
   const securityFee = parseMetadataInteger(metadata.securityFee, 'securityFee');
   const totalAmount = parseMetadataInteger(metadata.totalAmount, 'totalAmount');
   const shippingWeight = parseMetadataInteger(
@@ -47,6 +62,9 @@ export const parseCheckoutPaymentIntent = (
 
   if (productAmount + shippingFee + securityFee !== totalAmount) {
     throw new Error('Payment pricing metadata is inconsistent');
+  }
+  if (shippingNetFee + shippingVatAmount !== shippingFee) {
+    throw new Error('Payment shipping VAT metadata is inconsistent');
   }
 
   if (paymentIntent.amount !== totalAmount) {
@@ -76,6 +94,9 @@ export const parseCheckoutPaymentIntent = (
     shippingWeight,
     productAmount,
     shippingFee,
+    shippingNetFee,
+    shippingVatAmount,
+    shippingVatRate,
     securityFee,
     totalAmount,
   };
