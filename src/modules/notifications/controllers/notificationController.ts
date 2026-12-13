@@ -80,6 +80,10 @@ export const markNotificationRead = async (req: Request, res: Response): Promise
   }
   try {
     const notificationId = req.params.id;
+    if (typeof notificationId !== 'string' || !notificationId.trim()) {
+      ResponseHandler.badRequest(res, 'A notification ID is required');
+      return;
+    }
     const marked = await notificationRepository.markRead(userId, notificationId);
     if (!marked) {
       ResponseHandler.notFound(res, 'Notification not found');

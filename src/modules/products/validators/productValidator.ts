@@ -134,7 +134,7 @@ export function parseListingEdit(input: unknown): UpdateProductData {
 
 export const productListQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(50).default(20),
-  cursor: Joi.string().base64().optional(),
+  cursor: Joi.string().base64().empty('').optional(),
   search: Joi.string().trim().max(100).optional(),
   categoryId: Joi.string().trim().optional(),
   charityId: Joi.string().trim().optional(),

@@ -77,6 +77,8 @@ const prohibitedKeys = new Set([
   'paymentdata',
   'settings',
   'moderationnotes',
+  'moderationreason',
+  'moderationupdatedby',
   'firstname',
   'displayname',
 ]);
@@ -278,7 +280,10 @@ async function main() {
     size: 'M',
     postageSize: 'small-parcel',
     categoryId: 'shirts',
-    charityId: 'fictional-charity',
+    charityId: prefix,
+    moderationStatus: 'approved',
+    moderationReason: 'PRIVATE_FIXTURE',
+    moderationUpdatedBy: 'PRIVATE_FIXTURE',
     status: 'active',
     createdAt: new Timestamp(seconds, 0),
     ...privateFields,
@@ -306,8 +311,9 @@ async function main() {
     ['hidden', { moderationStatus: 'hidden' }],
     ['unknown-moderation', { moderationStatus: 'unknown' }],
     ['private', { visibility: 'private' }],
+    ['draft', { publicationStatus: 'draft' }],
     ['unknown-visibility', { visibility: 'unknown' }],
-    ['wrong-owner', { userId: secondViewer }],
+    ['wrong-owner', { userId: secondViewer, charityId: 'other-charity' }],
     ['anonymised', { userId: 'deleted_user' }],
   ];
   for (const [name, changes] of exclusions) {
@@ -332,8 +338,39 @@ async function main() {
   }
   await stockBatch.commit();
 
-  assert.equal((await userProfile(seller)).status, 401);
-  assert.equal((await userProfile(seller, 'not-a-firebase-token')).status, 401);
+  assertProfile(await userProfile(seller), seller);
+  assert.equal((await userProducts(seller, 'not-a-firebase-token')).status, 401);
+  const guestPage = await userProducts(seller, undefined, { limit: 1 });
+  assertPage(guestPage, seller, 1);
+  assert.match(guestPage.headers['cache-control'], /no-store/);
+  const guestCursor = guestPage.body.meta.nextCursor;
+  assert.ok(guestCursor);
+  assert.equal((await userProducts(seller, token, { cursor: guestCursor })).status, 400);
+  assertPage(await userProducts(seller, undefined, { cursor: guestCursor }), seller, 20);
+
+  const feed = await callApi('/api/products/public', undefined, {
+    charityId: prefix, search: 'blue', categoryId: 'shirts', cursor: '', limit: 50,
+  });
+  assert.equal(feed.status, 200);
+  assert.equal(feed.body.success, true);
+  assert.equal(feed.body.meta.limit, 50);
+  assert.equal(feed.body.meta.hasMore, false);
+  assert.equal(feed.body.data.products.length, visibleFixtures.length);
+  const detail = await callApi(`/api/products/public/${prefix}-visible-a/with-details`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.data.securityFee, 1.1);
+  for (const name of ['private', 'draft', 'removed', 'hidden', 'sold', 'unlisted']) {
+    const unavailable = await callApi(`/api/products/public/${prefix}-${name}/with-details`);
+    assert.equal(unavailable.status, 404);
+    assert.match(unavailable.headers['cache-control'], /no-store/);
+  }
+  for (const path of ['/api/products/my-liked-items', '/api/charities/my-liked-items']) {
+    assert.equal((await callApi(path)).status, 401);
+  }
+  for (const path of ['/api/payment/create-payment-intent', '/api/order/create',
+    `/api/products/${prefix}-visible-a/like`, `/api/charities/${prefix}/like`]) {
+    assert.equal((await request(app).post(path).send({})).status, 401);
+  }
   for (const limit of [0, 51, 1.5, 'invalid']) {
     assert.equal((await userProducts(seller, token, { limit })).status, 400);
   }
@@ -382,6 +419,7 @@ async function main() {
     cursor = nextCursor;
   } while (cursor);
   assert.deepEqual(observedIds, expectedIds);
+  assert.deepEqual(feed.body.data.products.map((item) => item.id), expectedIds);
 
   for (const [uid, bearer, invalidCursor] of [
     [emptySeller, token, firstCursor],
@@ -419,7 +457,7 @@ async function main() {
   ]) {
     assert.ok(docs.text.includes(schema), 'Swagger contract missing.');
   }
-  assert.equal(responses, 26, 'All API scenarios must run.');
+  assert.equal(responses, 39, 'All API scenarios must run.');
   console.log(
     `User profile/products emulator checks passed: ${responses} API responses.`,
   );
