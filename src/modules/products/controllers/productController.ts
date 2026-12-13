@@ -309,7 +309,7 @@ export const getRecommendedProducts = async (
     );
     sendPaginatedProductsResponse(
       res,
-      result.items,
+      result.items.map(publicListing),
       result.limit,
       result.nextCursor,
       result.hasMore,

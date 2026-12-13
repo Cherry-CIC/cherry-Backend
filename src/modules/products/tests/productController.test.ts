@@ -336,7 +336,14 @@ describe('productController.getRecommendedProducts', () => {
 
   it("returns the user's recommended page in the usual shape", async () => {
     recommendationService.getRecommendedPage.mockResolvedValue({
-      items: [{ id: 'product-1', price: 5 }],
+      items: [
+        {
+          id: 'product-1',
+          price: 5,
+          moderationReason: 'internal',
+          moderationUpdatedBy: 'staff',
+        },
+      ],
       limit: 20,
       nextCursor: 'eyJwb3NpdGlvbiI6MjB9',
       hasMore: true,
@@ -355,6 +362,9 @@ describe('productController.getRecommendedProducts', () => {
       { limit: 20 },
     );
     expect(res.status).toHaveBeenCalledWith(200);
+    const [item] = res.json.mock.calls[0][0].data.products;
+    expect(item).not.toHaveProperty('moderationReason');
+    expect(item).not.toHaveProperty('moderationUpdatedBy');
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
         success: true,

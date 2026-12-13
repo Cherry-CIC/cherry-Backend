@@ -252,9 +252,12 @@ export class RecommendationService {
   }
 
   // Loads products by id, keeping their order and skipping deleted ones.
-  private async loadProducts(ids: string[]): Promise<Product[]> {
+  private async loadProducts(
+    ids: string[],
+    publicOnly = false,
+  ): Promise<Product[]> {
     const products = await Promise.all(
-      ids.map((id) => this.productService.getProductById(id)),
+      ids.map((id) => this.productService.getProductById(id, publicOnly)),
     );
     return products.filter((product): product is Product => product !== null);
   }
@@ -268,7 +271,7 @@ export class RecommendationService {
     userLists: Promise<UserLists>,
   ): Promise<Product[]> {
     const [products, likedIds, lists] = await Promise.all([
-      this.loadProducts(ids),
+      this.loadProducts(ids, true),
       // Only these products' likes, so this one is read for each batch.
       this.productLikeRepo.getLikedProductIdsAmong(userId, ids),
       userLists,
@@ -276,6 +279,7 @@ export class RecommendationService {
     const liked = new Set(likedIds);
     return products.filter(
       (product) =>
+        product.userId !== userId &&
         this.productService.isAvailableForPurchase(product) &&
         !this.productService.isModerationHidden(product) &&
         !lists.blockedUserIds.has(product.userId) &&

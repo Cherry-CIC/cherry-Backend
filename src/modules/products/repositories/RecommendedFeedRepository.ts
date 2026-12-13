@@ -52,7 +52,10 @@ export class RecommendedFeedRepository {
       !data ||
       !(data.savedAt instanceof Timestamp) ||
       !Array.isArray(data.ids) ||
-      !data.ids.every((id: unknown) => typeof id === 'string' && id !== '')
+      !data.ids.every(
+        (id: unknown) =>
+          typeof id === 'string' && id !== '' && !id.includes('/'),
+      )
     ) {
       return null;
     }

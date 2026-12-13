@@ -285,7 +285,7 @@ describe('RecommendationService', () => {
     // Read once to build their taste, not once as a like and again as a
     // purchase.
     expect(productService.getProductById).toHaveBeenCalledTimes(1);
-    expect(productService.getProductById).toHaveBeenCalledWith('p3');
+    expect(productService.getProductById).toHaveBeenCalledWith('p3', false);
   });
 
   it('drops an item that sold, or whose seller or charity was blocked, after page 1', async () => {
@@ -430,6 +430,8 @@ describe('RecommendationService', () => {
       Array.from({ length: 10 }, (_, index) => `p${index + 21}`),
     );
     const checked = Array.from({ length: 20 }, (_, index) => `p${index + 11}`);
+    // Page 2 must recheck publication, even for a previously visible item.
+    expect(productService.getProductById).toHaveBeenCalledWith('p11', true);
     // Each of the 20 checked products is read once, and its likes once.
     expect(productService.getProductById.mock.calls.map(([id]) => id)).toEqual(
       checked,

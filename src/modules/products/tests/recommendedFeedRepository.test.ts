@@ -85,6 +85,7 @@ describe('RecommendedFeedRepository', () => {
   it.each([
     ['no ids', {}],
     ['ids that are not a list', { ids: 'p1,p2' }],
+    ['a path inside the ids', { ids: ['p1', 'x/y'] }],
     ['a null among the ids', { ids: ['p1', null, 'p3'] }],
   ])('returns nothing for a doc with %s', async (_what, fields) => {
     const repo = new RecommendedFeedRepository();

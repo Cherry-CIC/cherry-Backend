@@ -262,6 +262,23 @@ describe('rankProducts with gifts', () => {
     expect(idsOf(ranked)).toEqual(idsOf(candidates));
   });
 
+  it('keeps rare gifts out of normal slots even when their share rounds to zero', () => {
+    const gift = { ...dress, name: 'Floral dress' };
+    const profile = buildTasteProfile(
+      [],
+      [...many(20, 'bought', shirt), ...many(1, 'gift', gift)],
+      'buyer',
+    );
+    const candidates = [
+      ...many(10, 'gift', gift),
+      ...many(10, 'main', { ...shirt, name: 'Chinos' }),
+    ];
+
+    const ranked = rankProducts(candidates, profile, now);
+    expect(countIn(ranked.slice(0, 10), 'cat-women')).toBe(0);
+    expect(countIn(ranked, 'cat-women')).toBe(10);
+  });
+
   it('gives each gift kind its own 2 in 10, keeping 6 for the main taste', () => {
     // A dress buyer who bought a shirt for a partner and a jumper for a child.
     const profile = buildTasteProfile(

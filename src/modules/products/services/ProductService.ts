@@ -158,8 +158,11 @@ export class ProductService {
     };
   }
 
-  async getProductById(id: string): Promise<Product | null> {
-    return this.productRepo.getById(id);
+  async getProductById(
+    id: string,
+    publicOnly = false,
+  ): Promise<Product | null> {
+    return this.productRepo.getById(id, publicOnly);
   }
 
   async getVisibleProductById(id: string): Promise<Product | null> {
@@ -300,13 +303,8 @@ export class ProductService {
     };
   }
 
-  // The newest products /with-details would show this user (for sale, not
-  // hidden, not from a charity they blocked), up to `max`. These are the
-  // candidates for the recommended feed.
-  //
-  // It pages Firestore itself instead of calling getProductPage, so the
-  // block list is read once for the whole scan, and each page starts after
-  // the last doc read, so no product doc is fetched twice.
+  // Bound the scan even when most listings are unavailable. Each page
+  // examines up to 50 products, plus the repository's one lookahead.
   async getNewestAvailableProducts(
     max: number,
     viewerId: string,
@@ -320,11 +318,12 @@ export class ProductService {
     const filterOptions = { availableOnly: true, blockedCharityIds };
     const products: Product[] = [];
     let cursor: ProductQueryCursor | undefined;
-    while (products.length < max) {
+    for (let i = 0; i < MAX_PRODUCT_SCAN_PAGES && products.length < max; i++) {
       const page = await this.productRepo.getPageByFilters(
         {},
         MAX_PRODUCT_PAGE_SIZE,
         cursor,
+        true, // Apply publication rules before legacy stock normalisation.
       );
       products.push(...this.applyProductFilters(page.items, {}, filterOptions));
       if (!page.items.length || !page.hasMore) {

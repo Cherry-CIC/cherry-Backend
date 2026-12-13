@@ -1129,6 +1129,13 @@ describe('ProductService.getNewestAvailableProducts', () => {
       getPageByFilters,
     ).getNewestAvailableProducts(200, 'viewer-1');
 
+    expect(getPageByFilters).toHaveBeenNthCalledWith(
+      1,
+      {},
+      50,
+      undefined,
+      true,
+    );
     expect(products.map((product) => product.id)).toEqual([
       'for-sale-1',
       'for-sale-2',
@@ -1254,6 +1261,20 @@ describe('ProductService.getNewestAvailableProducts', () => {
     expect(result.map((product) => product.id)).toEqual(
       eligible.slice(0, 200).map((product) => product.id),
     );
+  });
+
+  it('stops after ten pages even when almost the entire catalogue is sold', async () => {
+    const { getPageByFilters, served } = fakeProductsQuery(
+      bigShop(1000).map((product, i) => (i < 20 ? product : sold(product))),
+    );
+
+    const result = await serviceWith(
+      getPageByFilters,
+    ).getNewestAvailableProducts(200, 'viewer-1');
+
+    expect(result).toHaveLength(20);
+    expect(getPageByFilters).toHaveBeenCalledTimes(10);
+    expect(served).toHaveLength(500);
   });
 
   it('reads the charity block list once, and each product once, for 200 products', async () => {

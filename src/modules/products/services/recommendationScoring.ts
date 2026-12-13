@@ -304,8 +304,12 @@ export function rankProducts(
   const outsideTaste = newestFirst.filter(
     (product) => !profile.categories.has(product.categoryId),
   );
-  const plan = giftPlan(profile);
-  const giftKinds = new Set(plan.values());
+  // A gift can round down to zero slots. It is still a gift.
+  const main = mainCategory(profile);
+  const giftKinds = new Set(
+    [...profile.boughtCategories].filter((category) => category !== main),
+  );
+  const plan = giftPlan(profile, giftKinds);
 
   const ranked: Product[] = [];
   const used = new Set<Product>();
@@ -338,10 +342,11 @@ export function rankProducts(
 // Which gift kind goes in which position of each block of 10.
 // Example: a dress buyer who bought a shirt for a partner and a jumper for a
 // child gets one of those kinds in slots 5 and 3, the other in slots 10 and 8.
-function giftPlan(profile: TasteProfile): Map<number, string> {
-  const main = mainCategory(profile);
-  const giftKinds = [...profile.boughtCategories]
-    .filter((category) => category !== main)
+function giftPlan(
+  profile: TasteProfile,
+  categories: Set<string>,
+): Map<number, string> {
+  const giftKinds = [...categories]
     .map((category) => ({
       category,
       slots: Math.round(
