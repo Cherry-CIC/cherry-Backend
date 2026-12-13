@@ -251,11 +251,11 @@ export const handleSendcloudWebhook = async (
         const status = isPickupReady ? 'en_route' : carrierStatus;
         const pickupStatus = isCollected ? 'collected' : isPickupReady ? 'awaiting_collection' : undefined;
         // A timestamp predating the shipment cannot be its arrival or pickup.
-        // Use receipt time for an invalid clock, as for a missing timestamp.
+        // Receipt time can anchor a deadline but cannot order carrier events.
         const now = new Date();
         const eventTime = pickupStatus && (
           !reportedTime || reportedTime < shipment.createdAt || reportedTime > now
-        ) ? now : reportedTime;
+        ) ? null : reportedTime;
         const eventDate = eventTime ?? now;
         const collectionDeadlineAt = isPickupReady && !shipment.collectionDeadlineAt
           ? new Date(eventDate.getTime() + sendcloudConfig.pickupCollectionWindowHours * 60 * 60 * 1000)

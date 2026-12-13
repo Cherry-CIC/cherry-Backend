@@ -46,6 +46,32 @@ describe('deliveredAt persistence', () => {
     expect(documents['shipments/s'].deliveredAt.toMillis()).toBe(time(15).getTime());
   });
 
+  it('accepts delayed collection after an untimed ready event without advancing carrier time', async () => {
+    await repo.applyTrackingEvent(shipment, { status: 'en_route' }, {}, time(9));
+    const ready = { status: 'en_route', pickupStatus: 'awaiting_collection', collectionDeadlineAt: time(84) } as const;
+    expect(await repo.applyTrackingEvent(shipment, ready, {}, null)).toBe(true);
+    expect(documents['shipments/s'].lastTrackingEventMs).toBe(time(9).getTime());
+    const collected = { status: 'delivered', pickupStatus: 'collected' } as const;
+    expect(await repo.applyTrackingEvent(shipment, collected, {}, time(8))).toBe(false);
+    expect(await repo.applyTrackingEvent(shipment, collected, {}, time(11))).toBe(true);
+    expect(documents['shipments/s'].collectedAt.toMillis()).toBe(time(11).getTime());
+  });
+
+  it('only allows a newer collection to correct an exception without restarting confirmation', async () => {
+    const collected = { status: 'delivered', pickupStatus: 'collected' } as const;
+    const delivered = { status: 'delivered' } as const;
+    await repo.applyTrackingEvent(shipment, collected, delivered, time(10));
+    await repo.applyTrackingEvent(shipment, { status: 'exception' }, { status: 'failed' }, time(12));
+    expect(await repo.applyTrackingEvent(shipment, { status: 'en_route' }, {}, time(13))).toBe(false);
+    expect(await repo.applyTrackingEvent(shipment, collected, delivered, time(11))).toBe(false);
+    expect(await repo.applyTrackingEvent(shipment, collected, delivered, null)).toBe(false);
+    expect(documents['orders/o'].status).toBe('failed');
+    expect(await repo.applyTrackingEvent(shipment, collected, delivered, time(14))).toBe(true);
+    expect(documents['orders/o'].status).toBe('delivered');
+    expect(documents['shipments/s'].collectedAt.toMillis()).toBe(time(10).getTime());
+    expect(await repo.applyTrackingEvent(shipment, collected, delivered, time(15))).toBe(false);
+  });
+
   it('persists deliveredAt only on the first delivered event', async () => {
     await repo.applyTrackingEvent(shipment, { status: 'en_route' }, { shipmentStatus: 'en_route' }, time(10));
     await repo.applyTrackingEvent(shipment, { status: 'delivered' }, { shipmentStatus: 'delivered' }, time(12));

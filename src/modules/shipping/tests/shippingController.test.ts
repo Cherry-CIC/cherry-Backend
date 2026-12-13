@@ -300,7 +300,7 @@ describe('shippingController', () => {
         pickupStatus: 'collected',
       }),
       expect.objectContaining({ status: 'delivered' }),
-      expect.any(Date),
+      null,
     );
     expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
       'pickup_collected',
@@ -327,8 +327,8 @@ describe('shippingController', () => {
     } } as any, createResponse());
 
     const [, update, , time] = mockApplyTrackingEvent.mock.calls[0];
-    expect(time.getTime()).toBeGreaterThanOrEqual(before);
-    expect(update.collectionDeadlineAt.getTime() - time.getTime()).toBe(72 * 60 * 60 * 1000);
+    expect(time).toBeNull();
+    expect(update.collectionDeadlineAt.getTime()).toBeGreaterThanOrEqual(before + 72 * 60 * 60 * 1000);
   });
 
   it.each(['Delivered to pickup point', 'Awaiting customer pickup', 'Delivered'])(
@@ -361,7 +361,7 @@ describe('shippingController', () => {
         expect.anything(),
         expect.objectContaining({ pickupStatus: 'awaiting_collection', status: 'en_route' }),
         expect.objectContaining({ status: 'shipped', shipmentStatus: 'en_route' }),
-        expect.any(Date),
+        null,
       );
       expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
         'pickup_ready_for_collection',

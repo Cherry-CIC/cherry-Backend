@@ -116,16 +116,22 @@ export class ShipmentRepository {
     return firestore.runTransaction(async (tx) => {
       const current = await tx.get(shipmentRef);
       const lastEvent = current.get('lastTrackingEventMs') as number | undefined;
-      if (lastEvent != null && (!sendcloudTime || sendcloudTime.getTime() < lastEvent)) {
+      const status = current.get('status');
+      // Untimed pickup events can advance an active shipment without
+      // replacing the last known carrier timestamp.
+      const activePickup = shipmentUpdates.pickupStatus &&
+        status !== 'cancelled' && status !== 'exception';
+      if (lastEvent != null && (sendcloudTime ? sendcloudTime.getTime() < lastEvent : !activePickup)) {
         return false;
       }
+      const eventDate = sendcloudTime ?? new Date();
       const deliveredAtUpdate =
         shipmentUpdates.status === 'delivered' && current.get('deliveredAt') == null
-          ? { deliveredAt: sendcloudTime ?? new Date() }
+          ? { deliveredAt: eventDate }
           : {};
       const collectedAtUpdate =
         shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
-          ? { collectedAt: sendcloudTime ?? new Date() }
+          ? { collectedAt: eventDate }
           : {};
       // A retry may have read the shipment before another webhook committed.
       // Recheck inside the transaction to keep the first deadline and prevent
@@ -136,8 +142,11 @@ export class ShipmentRepository {
       ) {
         return false;
       }
+      const correctsException = status === 'exception' &&
+        shipmentUpdates.pickupStatus === 'collected' && sendcloudTime != null &&
+        (lastEvent == null || sendcloudTime.getTime() > lastEvent);
       if (
-        current.get('pickupStatus') === 'collected' &&
+        current.get('pickupStatus') === 'collected' && !correctsException &&
         shipmentUpdates.status !== 'exception' && shipmentUpdates.status !== 'cancelled'
       ) {
         return false;
