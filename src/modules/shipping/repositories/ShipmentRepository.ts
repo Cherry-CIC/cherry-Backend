@@ -127,9 +127,18 @@ export class ShipmentRepository {
         shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
           ? { collectedAt: sendcloudTime ?? new Date() }
           : {};
+      // A retry may have read the shipment before another webhook committed.
+      // Recheck inside the transaction to keep the first deadline and prevent
+      // a late ready event from reopening a collected parcel.
+      if (
+        shipmentUpdates.pickupStatus === 'awaiting_collection' &&
+        current.get('collectionDeadlineAt') != null
+      ) {
+        return false;
+      }
       if (
         current.get('pickupStatus') === 'collected' &&
-        shipmentUpdates.pickupStatus === 'awaiting_collection'
+        shipmentUpdates.status !== 'exception' && shipmentUpdates.status !== 'cancelled'
       ) {
         return false;
       }

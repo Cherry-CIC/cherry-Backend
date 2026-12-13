@@ -567,7 +567,7 @@ describe('orderController order retrieval', () => {
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
-  it('exposes awaiting_collection state and 72-hour collectionDeadlineAt for locker arrivals', async () => {
+  it.each(['en_route', 'delivered'])('keeps the locker deadline while awaiting collection with status %s', async (status) => {
     const deadline = new Date('2026-07-17T12:00:00.000Z');
     mockGetOrdersByUserId.mockResolvedValue([
       {
@@ -607,8 +607,8 @@ describe('orderController order retrieval', () => {
         },
         paymentIntentId: 'pi_123',
         paymentStatus: 'succeeded',
-        status: 'shipped',
-        shipmentStatus: 'en_route',
+        status: status === 'delivered' ? 'delivered' : 'shipped',
+        shipmentStatus: status,
         shipmentId: 'shipment-pickup-1',
         createdAt: new Date('2026-07-14T10:00:00.000Z'),
       },
@@ -618,8 +618,9 @@ describe('orderController order retrieval', () => {
       orderId: 'order-pickup-1',
       provider: 'sendcloud',
       carrier: 'inpost_gb',
-      status: 'en_route',
+      status,
       pickupStatus: 'awaiting_collection',
+      deliveredAt: status === 'delivered' ? new Date('2026-07-14T12:00:00Z') : undefined,
       collectionDeadlineAt: deadline,
       trackingNumber: 'TRACK123',
       trackingUrl: 'https://track.example/123',
@@ -654,10 +655,11 @@ describe('orderController order retrieval', () => {
               deliveredAt: null,
               shipment: expect.objectContaining({
                 id: 'shipment-pickup-1',
-                status: 'en_route',
+                status,
                 pickupStatus: 'awaiting_collection',
                 collectionDeadlineAt: deadline,
                 collectedAt: null,
+                deliveredAt: null,
               }),
             }),
           ],
@@ -720,7 +722,7 @@ describe('orderController order retrieval', () => {
       pickupStatus: 'collected',
       collectionDeadlineAt: deadline,
       collectedAt,
-      deliveredAt: collectedAt,
+      deliveredAt: new Date('2026-07-14T12:00:00Z'), // earlier locker arrival
       trackingNumber: 'TRACK123',
       trackingUrl: 'https://track.example/123',
       labelUrl: null,
@@ -937,6 +939,17 @@ describe('orderController.confirmOrderReceived', () => {
         },
       }),
     );
+  });
+
+  it('rejects confirmation while a delivered parcel is still in the locker', async () => {
+    mockGetOrderById.mockResolvedValue({ ...shippedOrder, status: 'delivered', shipmentStatus: 'delivered' });
+    mockGetShipmentByOrderId.mockResolvedValue({ pickupStatus: 'awaiting_collection' });
+    const res = createResponse();
+
+    await confirmOrderReceived({ user: { uid: 'user-1' }, params: { id: 'order-1' } } as any, res);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(mockUpdateOrder).not.toHaveBeenCalled();
   });
 
   it('forbids confirming another user’s order', async () => {

@@ -67,6 +67,7 @@ const router = Router();
  *           format: date-time
  *           nullable: true
  *         deliveredAt:
+ *           description: Time of receipt by the buyer. Null while awaiting locker collection.
  *           type: string
  *           format: date-time
  *           nullable: true
@@ -112,6 +113,7 @@ const router = Router();
  *           type: string
  *           example: "On the way"
  *         deliveredAt:
+ *           description: Time of receipt by the buyer. Null while awaiting locker collection.
  *           type: string
  *           format: date-time
  *           nullable: true

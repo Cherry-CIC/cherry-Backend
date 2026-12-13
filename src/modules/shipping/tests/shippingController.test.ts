@@ -300,7 +300,7 @@ describe('shippingController', () => {
         pickupStatus: 'collected',
       }),
       expect.objectContaining({ status: 'delivered' }),
-      null,
+      expect.any(Date),
     );
     expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
       'pickup_collected',
@@ -313,45 +313,66 @@ describe('shippingController', () => {
     expect(mockSendBuyerDeliveredEmail).not.toHaveBeenCalled();
   });
 
-  it('sends a collection-ready notification when a pickup parcel reaches the pickup point', async () => {
+  it('uses receipt time if the locker event predates shipment creation', async () => {
     mockGetShipmentBySendcloudId.mockResolvedValue({
-      id: 'shipment-1',
-      orderId: 'order-1',
-      deliveryType: 'pickup_point',
-      status: 'out_for_delivery',
+      id: 'shipment-1', orderId: 'order-1', deliveryType: 'pickup_point',
+      createdAt: new Date('2025-11-05T12:00:00Z'),
     });
-    mockGetOrderById.mockResolvedValue({
-      id: 'order-1',
-      userId: 'user-1',
-      productName: 'Winter Coat',
-      deliveryType: 'pickup_point',
-    });
+    mockGetOrderById.mockResolvedValue(null);
+    const before = Date.now();
+    await handleSendcloudWebhook({ body: {
+      action: 'parcel_status_changed',
+      timestamp: 1730718089,
+      parcel: { id: 123, status: { message: 'Awaiting customer pickup' } },
+    } } as any, createResponse());
 
-    await handleSendcloudWebhook({
-      body: {
-        action: 'parcel_status_changed',
-        parcel: {
-          id: 123,
-          status: { message: 'Delivered to pickup point' },
-        },
-      },
-    } as any, createResponse());
-
-    expect(mockApplyTrackingEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ pickupStatus: 'awaiting_collection' }),
-      expect.anything(),
-      null,
-    );
-    expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
-      'pickup_ready_for_collection',
-      expect.objectContaining({ orderId: 'order-1' }),
-    );
-    expect(mockSchedulePickupCollectionReminders).toHaveBeenCalledWith(
-      'order-1',
-      'shipment-1',
-      expect.any(Date),
-    );
-    expect(mockSendBuyerDeliveredEmail).not.toHaveBeenCalled();
+    const [, update, , time] = mockApplyTrackingEvent.mock.calls[0];
+    expect(time.getTime()).toBeGreaterThanOrEqual(before);
+    expect(update.collectionDeadlineAt.getTime() - time.getTime()).toBe(72 * 60 * 60 * 1000);
   });
+
+  it.each(['Delivered to pickup point', 'Awaiting customer pickup', 'Delivered'])(
+    'keeps pickup orders in transit until collection for %s',
+    async (message) => {
+      mockGetShipmentBySendcloudId.mockResolvedValue({
+        id: 'shipment-1',
+        orderId: 'order-1',
+        deliveryType: 'pickup_point',
+        status: 'out_for_delivery',
+      });
+      mockGetOrderById.mockResolvedValue({
+        id: 'order-1',
+        userId: 'user-1',
+        productName: 'Winter Coat',
+        deliveryType: 'pickup_point',
+      });
+
+      await handleSendcloudWebhook({
+        body: {
+          action: 'parcel_status_changed',
+          parcel: {
+            id: 123,
+            status: { message },
+          },
+        },
+      } as any, createResponse());
+
+      expect(mockApplyTrackingEvent).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ pickupStatus: 'awaiting_collection', status: 'en_route' }),
+        expect.objectContaining({ status: 'shipped', shipmentStatus: 'en_route' }),
+        expect.any(Date),
+      );
+      expect(mockSendPushNotificationSafely).toHaveBeenCalledWith(
+        'pickup_ready_for_collection',
+        expect.objectContaining({ orderId: 'order-1' }),
+      );
+      expect(mockSchedulePickupCollectionReminders).toHaveBeenCalledWith(
+        'order-1',
+        'shipment-1',
+        expect.any(Date),
+      );
+      expect(mockSendBuyerDeliveredEmail).not.toHaveBeenCalled();
+    },
+  );
 });

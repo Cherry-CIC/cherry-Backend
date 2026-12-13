@@ -28,6 +28,24 @@ describe('deliveredAt persistence', () => {
     });
   });
 
+  it('keeps the original locker deadline and starts confirmation only on collection', async () => {
+    const ready = { status: 'en_route', pickupStatus: 'awaiting_collection' } as const;
+    await repo.applyTrackingEvent(shipment, { ...ready, collectionDeadlineAt: time(82) }, {}, time(10));
+    await repo.applyTrackingEvent(shipment, { ...ready, collectionDeadlineAt: time(83) }, {}, time(11));
+    expect(documents['shipments/s'].collectionDeadlineAt.toMillis()).toBe(time(82).getTime());
+    expect(documents['shipments/s'].deliveredAt).toBeUndefined();
+
+    const collected = { status: 'delivered', pickupStatus: 'collected' } as const;
+    await repo.applyTrackingEvent(shipment, collected, {}, time(15));
+    expect(await repo.applyTrackingEvent(shipment, collected, {}, time(16))).toBe(false);
+    await repo.applyTrackingEvent(shipment, ready, {}, time(17));
+    await repo.applyTrackingEvent(shipment, { status: 'en_route' }, {}, time(18));
+    expect(documents['shipments/s'].status).toBe('delivered');
+    expect(documents['shipments/s'].pickupStatus).toBe('collected');
+    expect(documents['shipments/s'].collectedAt.toMillis()).toBe(time(15).getTime());
+    expect(documents['shipments/s'].deliveredAt.toMillis()).toBe(time(15).getTime());
+  });
+
   it('persists deliveredAt only on the first delivered event', async () => {
     await repo.applyTrackingEvent(shipment, { status: 'en_route' }, { shipmentStatus: 'en_route' }, time(10));
     await repo.applyTrackingEvent(shipment, { status: 'delivered' }, { shipmentStatus: 'delivered' }, time(12));
