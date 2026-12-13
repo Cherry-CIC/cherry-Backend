@@ -638,6 +638,49 @@ export class OrderRepository {
     });
   }
 
+  private paidOrders(userId: string) {
+    return firestore
+      .collection('orders')
+      .where('userId', '==', userId)
+      .where('paymentStatus', '==', 'succeeded');
+  }
+
+  // Purchases have equal weight. Sample in Firestore document ID order
+  // so the feed needs no date index and includes legacy undated orders.
+  async getPurchasedProductIds(
+    userId: string,
+  ): Promise<{ ids: string[]; hasMore: boolean }> {
+    const max = 50;
+    const snapshot = await this.paidOrders(userId)
+      .select('productId')
+      .limit(max + 1)
+      .get();
+
+    const productIds = snapshot.docs
+      .slice(0, max)
+      .map((doc) => doc.get('productId'))
+      .filter(
+        (productId): productId is string =>
+          typeof productId === 'string' &&
+          !!productId &&
+          !productId.includes('/'),
+      );
+    return { ids: [...new Set(productIds)], hasMore: snapshot.size > max };
+  }
+
+  // For longer histories, check only the listings about to be shown.
+  async hasPurchasedProduct(
+    userId: string,
+    productId: string,
+  ): Promise<boolean> {
+    const snapshot = await this.paidOrders(userId)
+      .where('productId', '==', productId)
+      .select()
+      .limit(1)
+      .get();
+    return !snapshot.empty;
+  }
+
   async getOrdersBySellerId(sellerId: string): Promise<Order[]> {
     const snapshot = await firestore
       .collection('orders')

@@ -158,8 +158,11 @@ export class ProductService {
     };
   }
 
-  async getProductById(id: string): Promise<Product | null> {
-    return this.productRepo.getById(id);
+  async getProductById(
+    id: string,
+    publicOnly = false,
+  ): Promise<Product | null> {
+    return this.productRepo.getById(id, publicOnly);
   }
 
   async getVisibleProductById(id: string): Promise<Product | null> {
@@ -298,6 +301,48 @@ export class ProductService {
       ...paginated,
       items,
     };
+  }
+
+  // Bound the scan even when most listings are unavailable. Each page
+  // examines up to 50 products, plus the repository's one lookahead.
+  async getNewestAvailableProducts(
+    max: number,
+    viewerId: string,
+  ): Promise<Product[]> {
+    if (!this.charityBlockRepo) {
+      throw new Error('Charity block repository not configured');
+    }
+    const blockedCharityIds =
+      await this.charityBlockRepo.getBlockedCharityIds(viewerId);
+
+    const filterOptions = { availableOnly: true, blockedCharityIds };
+    const products: Product[] = [];
+    let cursor: ProductQueryCursor | undefined;
+    for (let i = 0; i < MAX_PRODUCT_SCAN_PAGES && products.length < max; i++) {
+      const page = await this.productRepo.getPageByFilters(
+        {},
+        MAX_PRODUCT_PAGE_SIZE,
+        cursor,
+        true, // Apply publication rules before legacy stock normalisation.
+      );
+      products.push(...this.applyProductFilters(page.items, {}, filterOptions));
+      if (!page.items.length || !page.hasMore) {
+        break;
+      }
+
+      // Same position getProductPage would use: the stored Timestamp when
+      // there is one (it keeps the full precision), else the product's date.
+      const lastRead = page.items[page.items.length - 1];
+      const stored = page.cursors?.find(
+        (position) => position.id === lastRead.id,
+      )?.createdAt;
+      const createdAt = this.requireProductCreatedAt(lastRead);
+      cursor = {
+        createdAt: stored instanceof Timestamp ? stored : createdAt,
+        id: lastRead.id as string,
+      };
+    }
+    return products.slice(0, max);
   }
 
   async getProductsByCategory(categoryId: string): Promise<Product[]> {
@@ -494,7 +539,7 @@ export class ProductService {
     }
   }
 
-  private async enrichProductsWithDetails(
+  async enrichProductsWithDetails(
     products: Product[],
   ): Promise<ProductWithDetails[]> {
     const categoryCache = new Map<string, Promise<Category | null>>();
@@ -720,8 +765,7 @@ export class ProductService {
 
       if (
         options.blockedCharityIds?.size &&
-        typeof product.charityId === 'string' &&
-        options.blockedCharityIds.has(product.charityId.trim())
+        this.isFromBlockedCharity(product, options.blockedCharityIds)
       ) {
         return false;
       }
@@ -764,11 +808,23 @@ export class ProductService {
     });
   }
 
-  private isAvailableForPurchase(product: Product): boolean {
+  isAvailableForPurchase(product: Product): boolean {
     return product.status === 'active' && this.hasStock(product);
   }
 
-  private isModerationHidden(product: Product): boolean {
+  // Shared with the recommended feed, so both hide blocked charities the
+  // same way.
+  isFromBlockedCharity(
+    product: Product,
+    blockedCharityIds: Set<string>,
+  ): boolean {
+    return (
+      typeof product.charityId === 'string' &&
+      blockedCharityIds.has(product.charityId.trim())
+    );
+  }
+
+  isModerationHidden(product: Product): boolean {
     const raw = product as unknown as Record<string, unknown>;
     return (
       product.hidden === true ||
