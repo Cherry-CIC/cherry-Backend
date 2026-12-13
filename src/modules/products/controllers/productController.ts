@@ -320,6 +320,13 @@ export const getRecommendedProducts = async (
       ResponseHandler.badRequest(res, 'Invalid cursor', err.message);
       return;
     }
+    if (
+      err instanceof Error &&
+      err.message === 'Account deletion in progress'
+    ) {
+      ResponseHandler.unauthorized(res, 'Account deletion in progress');
+      return;
+    }
     // 410 Gone: this feed's saved order no longer exists, so the app loads
     // page 1 again.
     if (err instanceof Error && err.message === 'Feed expired') {

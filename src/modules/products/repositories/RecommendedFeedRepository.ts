@@ -4,11 +4,18 @@
 // They're kept in Firestore, not in the server's memory, so every copy of the
 // server (Cloud Run can run several) sees the same orders, and account
 // deletion can delete them all, wherever they were made.
+import { createHash } from 'crypto';
 import { Timestamp } from 'firebase-admin/firestore';
 import { firestore } from '../../../shared/config/firebaseConfig';
 
 // Account deletion (UserRepository) deletes from here too.
 export const RECOMMENDED_FEEDS_COLLECTION = 'recommended_feeds';
+
+// A short-lived write barrier for requests racing account deletion. A
+// Firebase Auth user need not have a profile document we can lock.
+export function deletionBarrierId(userId: string): string {
+  return 'deleted-' + createHash('sha256').update(userId).digest('hex');
+}
 
 export interface SavedFeed {
   ids: string[];
@@ -33,11 +40,23 @@ export class RecommendedFeedRepository {
     feedId: string,
     feed: SavedFeed & { expiresAt: Date },
   ): Promise<void> {
-    await this.doc(userId, feedId).set({
-      userId,
-      ids: feed.ids,
-      savedAt: Timestamp.fromDate(feed.savedAt),
-      expiresAt: Timestamp.fromDate(feed.expiresAt),
+    const barrier = this.db
+      .collection(RECOMMENDED_FEEDS_COLLECTION)
+      .doc(deletionBarrierId(userId));
+    await this.db.runTransaction(async (tx) => {
+      const deletion = await tx.get(barrier);
+      if (
+        deletion.exists &&
+        deletion.get('expiresAt').toMillis() > Date.now()
+      ) {
+        throw new Error('Account deletion in progress');
+      }
+      tx.set(this.doc(userId, feedId), {
+        userId,
+        ids: feed.ids,
+        savedAt: Timestamp.fromDate(feed.savedAt),
+        expiresAt: Timestamp.fromDate(feed.expiresAt),
+      });
     });
   }
 
@@ -74,7 +93,10 @@ export class RecommendedFeedRepository {
       return 0;
     }
     const batch = this.db.batch();
-    snapshot.docs.forEach((doc) => batch.delete(doc.ref));
+    // A deletion retry may have renewed a marker since the query.
+    snapshot.docs.forEach((doc) =>
+      batch.delete(doc.ref, { lastUpdateTime: doc.updateTime }),
+    );
     await batch.commit();
     return snapshot.size;
   }

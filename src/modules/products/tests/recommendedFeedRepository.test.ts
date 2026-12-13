@@ -6,18 +6,31 @@ const mockDocs = new Map<string, Record<string, unknown>>();
 
 jest.mock('../../../shared/config/firebaseConfig', () => ({
   firestore: {
+    runTransaction: async (run: (tx: unknown) => Promise<void>) =>
+      run({
+        get: (ref: { get: () => unknown }) => ref.get(),
+        set: (ref: { set: (data: unknown) => void }, data: unknown) =>
+          ref.set(data),
+      }),
     collection: (name: string) => ({
       doc: (id: string) => ({
         set: async (data: Record<string, unknown>) => {
           mockDocs.set(`${name}/${id}`, data);
         },
-        get: async () => ({ data: () => mockDocs.get(`${name}/${id}`) }),
+        get: async () => ({
+          exists: mockDocs.has(`${name}/${id}`),
+          data: () => mockDocs.get(`${name}/${id}`),
+          get: (key: string) => mockDocs.get(`${name}/${id}`)?.[key],
+        }),
       }),
     }),
   },
 }));
 
-import { RecommendedFeedRepository } from '../repositories/RecommendedFeedRepository';
+import {
+  deletionBarrierId,
+  RecommendedFeedRepository,
+} from '../repositories/RecommendedFeedRepository';
 import {
   encodeCursor,
   RecommendationService,
@@ -48,6 +61,21 @@ describe('RecommendedFeedRepository', () => {
       savedAt: Timestamp.fromDate(savedAt),
       expiresAt: Timestamp.fromDate(expiresAt),
     });
+  });
+
+  it('blocks a late write during deletion without affecting another user', async () => {
+    const repo = new RecommendedFeedRepository();
+    const feed = { ids: ['p1'], savedAt, expiresAt };
+    mockDocs.set(`recommended_feeds/${deletionBarrierId('user-1')}`, {
+      expiresAt: Timestamp.fromMillis(Date.now() + 60000),
+    });
+
+    await expect(repo.save('user-1', feedId, feed)).rejects.toThrow(
+      'Account deletion in progress',
+    );
+    expect(await repo.get('user-1', feedId)).toBeNull();
+    await repo.save('user-2', feedId, feed);
+    expect(await repo.get('user-2', feedId)).not.toBeNull();
   });
 
   it('reads the order back, but only for the user who saved it', async () => {

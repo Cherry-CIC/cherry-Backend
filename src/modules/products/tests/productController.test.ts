@@ -404,6 +404,12 @@ describe('productController.getRecommendedProducts', () => {
       body: { message: 'Invalid cursor' },
     },
     {
+      what: 'a feed save racing account deletion',
+      thrown: new Error('Account deletion in progress'),
+      status: 401,
+      body: { message: 'Account deletion in progress' },
+    },
+    {
       what: 'an expired feed',
       thrown: new Error('Feed expired'),
       status: 410,

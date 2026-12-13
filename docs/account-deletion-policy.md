@@ -32,7 +32,7 @@ When a user deletes their account:
 
 ### `recommended_feeds`
 
-- Delete all saved Home feed orders for the user
+- Delete all saved Home feed orders for the user. A temporary marker keyed by a SHA-256 hash of the user ID prevents late saves during deletion. It contains only an expiry timestamp and expires after one hour.
 - These are temporary anyway: each is only used for an hour, then deleted by a Firestore TTL policy on `expiresAt` and by the feed's own clean-up
 
 ### `products`

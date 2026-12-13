@@ -2,7 +2,10 @@ import { firestore, admin } from '../../../shared/config/firebaseConfig';
 import { User } from '../model/User';
 import { Timestamp, FieldValue, WriteBatch } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import { RECOMMENDED_FEEDS_COLLECTION } from '../../products/repositories/RecommendedFeedRepository';
+import {
+  deletionBarrierId,
+  RECOMMENDED_FEEDS_COLLECTION,
+} from '../../products/repositories/RecommendedFeedRepository';
 
 const DELETED_USER_MARKER = 'deleted_user';
 const DELETED_EMAIL_MARKER = 'deleted@anonymous.invalid';
@@ -308,10 +311,13 @@ export class UserRepository {
       .where('userId', '==', firebaseUid)
       .get();
 
-    // Their saved Home feed orders. The privacy notice says these temporary
-    // records are deleted with the account.
-    const recommendedFeedsSnapshot = await this.db
-      .collection(RECOMMENDED_FEEDS_COLLECTION)
+    // Stop in-flight requests from recreating a feed after this query.
+    // The barrier covers the remaining lifetime of already issued ID tokens.
+    const feeds = this.db.collection(RECOMMENDED_FEEDS_COLLECTION);
+    await feeds.doc(deletionBarrierId(firebaseUid)).set({
+      expiresAt: Timestamp.fromMillis(Date.now() + 60 * 60 * 1000),
+    });
+    const recommendedFeedsSnapshot = await feeds
       .where('userId', '==', firebaseUid)
       .get();
 

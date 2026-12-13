@@ -6,6 +6,10 @@ const mockQuery = (collection: string, filters: [string, unknown][]) => ({
   where: (field: string, _op: string, value: unknown) =>
     mockQuery(collection, [...filters, [field, value]]),
   limit: () => mockQuery(collection, filters),
+  doc: (id: string) => ({
+    set: async (data: Record<string, unknown>) =>
+      mockDocs.set(`${collection}/${id}`, data),
+  }),
   get: async () => {
     const docs = [...mockDocs.entries()]
       .filter(
@@ -35,6 +39,7 @@ jest.mock('../../../shared/config/firebaseConfig', () => ({
   },
 }));
 
+import { deletionBarrierId } from '../../products/repositories/RecommendedFeedRepository';
 import { UserRepository } from '../repositories/UserRepository';
 
 describe('UserRepository.deleteAccountData', () => {
@@ -57,6 +62,10 @@ describe('UserRepository.deleteAccountData', () => {
     expect(mockDocs.has('recommended_feeds/user-1_feed-b')).toBe(false);
     expect(mockDocs.has('recommended_feeds/user-2_feed-c')).toBe(true);
     expect(mockDocs.has('users/profile-1')).toBe(false);
+    const barrier = mockDocs.get(
+      `recommended_feeds/${deletionBarrierId('user-1')}`,
+    );
+    expect(barrier).toEqual({ expiresAt: expect.anything() });
   });
 
   it('returns the same summary as before, with no feed count added', async () => {
