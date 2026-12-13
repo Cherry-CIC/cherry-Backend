@@ -148,7 +148,7 @@ describe('RecommendedFeedRepository', () => {
     const service = new RecommendationService(
       productService as any,
       { getLikedProductIds: jest.fn(), getLikedProductIdsAmong: jest.fn() },
-      { getPurchasedProductIds: jest.fn(async () => []) },
+      { getPurchasedProductIds: jest.fn(), hasPurchasedProduct: jest.fn() },
       { getBlockedUserIds: jest.fn(async () => new Set<string>()) },
       { getBlockedCharityIds: jest.fn(async () => new Set<string>()) },
       new RecommendedFeedRepository(),

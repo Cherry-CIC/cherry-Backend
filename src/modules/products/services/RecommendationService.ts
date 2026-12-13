@@ -58,6 +58,7 @@ interface FilledPage {
 // The user's purchases and blocks, read once per later page.
 interface UserLists {
   boughtIds: Set<string>;
+  morePurchases: boolean;
   blockedUserIds: Set<string>;
   blockedCharityIds: Set<string>;
 }
@@ -69,7 +70,10 @@ export class RecommendationService {
       ProductLikeRepository,
       'getLikedProductIds' | 'getLikedProductIdsAmong'
     >,
-    private orderRepo: Pick<OrderRepository, 'getPurchasedProductIds'>,
+    private orderRepo: Pick<
+      OrderRepository,
+      'getPurchasedProductIds' | 'hasPurchasedProduct'
+    >,
     private blockRepo: Pick<UserBlockRepository, 'getBlockedUserIds'>,
     private charityBlockRepo: Pick<
       CharityBlockRepository,
@@ -124,15 +128,17 @@ export class RecommendationService {
         ),
       );
     } else {
-      const { ranked, mayHaveOlderLikes } = await this.buildFeed(userId);
+      const { ranked, mayHaveOlderLikes, morePurchases } =
+        await this.buildFeed(userId);
       feed = ranked.map((product) => product.id as string);
       const byId = new Map(ranked.map((product) => [product.id, product]));
-      // buildFeed has only just checked these products, so page 1 uses them
-      // as they are instead of reading them again. It only knew the newest
-      // likes, so it checks for older ones if there may be some.
+      // Recheck only histories that did not fit in the taste profile.
       page = await this.fillPage(feed, 0, limit, async (ids) => {
         const products = ids.map((id) => byId.get(id) as Product);
-        return mayHaveOlderLikes ? this.dropLiked(userId, products) : products;
+        const unliked = mayHaveOlderLikes
+          ? await this.dropLiked(userId, products)
+          : products;
+        return morePurchases ? this.dropPurchased(userId, unliked) : unliked;
       });
       const savedAt = this.now();
       const writes = [this.deleteSomeExpiredFeeds(savedAt)];
@@ -198,9 +204,13 @@ export class RecommendationService {
   // mayHaveOlderLikes is true when they have likes it didn't read.
   private async buildFeed(
     userId: string,
-  ): Promise<{ ranked: Product[]; mayHaveOlderLikes: boolean }> {
+  ): Promise<{
+    ranked: Product[];
+    mayHaveOlderLikes: boolean;
+    morePurchases: boolean;
+  }> {
     // These 4 reads don't depend on each other, so they run at the same time.
-    const [likedIds, boughtIds, blockedUserIds, candidates] = await Promise.all(
+    const [likedIds, purchases, blockedUserIds, candidates] = await Promise.all(
       [
         this.productLikeRepo.getLikedProductIds(userId, MAX_PROFILE_LIKES),
         this.orderRepo.getPurchasedProductIds(userId),
@@ -210,6 +220,7 @@ export class RecommendationService {
       ],
     );
 
+    const boughtIds = purchases.ids;
     // A product they liked and then bought is in both lists, so each product
     // is read once and shared. likedIds come newest first, and pick keeps
     // that order, which buildTasteProfile needs so newer likes count more.
@@ -233,6 +244,7 @@ export class RecommendationService {
     return {
       ranked: rankProducts(allowed, profile, this.now()),
       mayHaveOlderLikes: likedIds.length >= MAX_PROFILE_LIKES,
+      morePurchases: purchases.hasMore,
     };
   }
 
@@ -249,6 +261,18 @@ export class RecommendationService {
       ),
     );
     return products.filter((product) => !liked.has(product.id as string));
+  }
+
+  private async dropPurchased(
+    userId: string,
+    products: Product[],
+  ): Promise<Product[]> {
+    const purchased = await Promise.all(
+      products.map((product) =>
+        this.orderRepo.hasPurchasedProduct(userId, product.id as string),
+      ),
+    );
+    return products.filter((_, index) => !purchased[index]);
   }
 
   // Loads products by id, keeping their order and skipping deleted ones.
@@ -277,7 +301,7 @@ export class RecommendationService {
       userLists,
     ]);
     const liked = new Set(likedIds);
-    return products.filter(
+    const available = products.filter(
       (product) =>
         product.userId !== userId &&
         this.productService.isAvailableForPurchase(product) &&
@@ -290,15 +314,23 @@ export class RecommendationService {
         !liked.has(product.id as string) &&
         !lists.boughtIds.has(product.id as string),
     );
+    return lists.morePurchases
+      ? this.dropPurchased(userId, available)
+      : available;
   }
 
   private async readUserLists(userId: string): Promise<UserLists> {
-    const [boughtIds, blockedUserIds, blockedCharityIds] = await Promise.all([
+    const [purchases, blockedUserIds, blockedCharityIds] = await Promise.all([
       this.orderRepo.getPurchasedProductIds(userId),
       this.blockRepo.getBlockedUserIds(userId),
       this.charityBlockRepo.getBlockedCharityIds(userId),
     ]);
-    return { boughtIds: new Set(boughtIds), blockedUserIds, blockedCharityIds };
+    return {
+      boughtIds: new Set(purchases.ids),
+      morePurchases: purchases.hasMore,
+      blockedUserIds,
+      blockedCharityIds,
+    };
   }
 }
 

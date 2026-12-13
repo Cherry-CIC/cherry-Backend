@@ -93,7 +93,14 @@ const setUp = (
     ),
   };
   const orderRepo = {
-    getPurchasedProductIds: jest.fn(async () => options.bought ?? []),
+    getPurchasedProductIds: jest.fn(async () => ({
+      ids: (options.bought ?? []).slice(0, 50),
+      hasMore: (options.bought ?? []).length > 50,
+    })),
+    hasPurchasedProduct: jest.fn(
+      async (_user: string, id: string) =>
+        options.bought?.includes(id) ?? false,
+    ),
   };
   const blockRepo = {
     getBlockedUserIds: jest.fn(async () => new Set(options.blocked)),
@@ -195,6 +202,22 @@ describe('RecommendationService', () => {
     );
   });
 
+  it('limits the taste profile but skips purchases beyond it on both pages', async () => {
+    const bought = Array.from({ length: 50 }, (_, i) => 'old-' + i);
+    bought.push('p1', 'p4');
+    const { service, productService, orderRepo } = setUp(shop(10), { bought });
+
+    const first = await service.getRecommendedPage('buyer', { limit: 2 });
+    expect(productService.getProductById).toHaveBeenCalledTimes(50);
+    expect(ids(first.items)).toEqual(['p2', 'p3']);
+    const next = await service.getRecommendedPage('buyer', {
+      limit: 2,
+      cursor: first.nextCursor!,
+    });
+    expect(ids(next.items)).toEqual(['p5', 'p6']);
+    expect(orderRepo.hasPurchasedProduct).toHaveBeenCalledTimes(6);
+  });
+
   it('reads only the newest 100 likes, but hides every like', async () => {
     // 120 likes, newest first, plus 2 items they haven't liked.
     const likedIds = Array.from(
@@ -268,6 +291,7 @@ describe('RecommendationService', () => {
     expect(pageOne.items).toHaveLength(20);
     // buildFeed read each of these once. Nothing reads them again.
     expect(productService.getProductById).not.toHaveBeenCalled();
+    expect(orderRepo.hasPurchasedProduct).not.toHaveBeenCalled();
     expect(likeRepo.getLikedProductIdsAmong).not.toHaveBeenCalled();
     expect(orderRepo.getPurchasedProductIds).toHaveBeenCalledTimes(1);
     expect(blockRepo.getBlockedUserIds).toHaveBeenCalledTimes(1);

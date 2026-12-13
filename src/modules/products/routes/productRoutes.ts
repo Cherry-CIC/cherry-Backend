@@ -331,11 +331,11 @@ router.get(
  *   get:
  *     summary: Get the logged-in user's recommended feed
  *     description: |
- *       Products for sale, sorted by how well they match the user's likes and
- *       purchases (a purchase counts 3 times as much as a like). The user's own
- *       listings, items they already liked or bought, and items from sellers
- *       they blocked are left out. Every 5th item comes from a category outside
- *       their usual taste. Users with no likes or purchases get newest first.
+ *       Ranks up to 200 available products from the newest 500 listings using
+ *       the latest 100 likes and a sample of up to 50 paid orders. Purchases
+ *       count three times as much as likes. Excludes the user's own, liked or
+ *       purchased items and blocked sellers and charities. Every fifth slot
+ *       adds variety where possible. New users see the newest items first.
  *       The order is worked out on the first page and stays the same until a
  *       request without a cursor. Only limit and cursor are used. The saved
  *       order can be used for an hour from the first page. After that, a
@@ -400,7 +400,7 @@ router.get(
  *       400:
  *         description: Invalid cursor or query
  *       401:
- *         description: Missing or invalid login token
+ *         description: Missing or invalid login token, or account deletion in progress
  *       410:
  *         description: Feed expired. Load the first page again, without a cursor
  *       500:
