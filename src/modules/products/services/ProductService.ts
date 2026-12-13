@@ -269,6 +269,15 @@ export class ProductService {
     };
   }
 
+  async getPublicProductWithDetails(
+    id: string,
+  ): Promise<ProductWithDetails | null> {
+    const product = await this.productRepo.getById(id, true);
+    if (!product) return null;
+    const [details] = await this.enrichProductsWithDetails([product]);
+    return details;
+  }
+
   async getAllProductsWithDetails(): Promise<ProductWithDetails[]> {
     const products = await this.productRepo.getAll();
     return this.enrichProductsWithDetails(products);
@@ -280,7 +289,7 @@ export class ProductService {
   ): Promise<PaginatedResult<ProductWithDetails>> {
     const paginated = await this.getProductPage(
       query,
-      { availableOnly: true },
+      { availableOnly: true, publicOnly: viewerId === undefined },
       viewerId,
     );
     const items = await this.enrichProductsWithDetails(paginated.items);
@@ -351,14 +360,19 @@ export class ProductService {
     uid: string,
   ): Promise<void> {
     const configuredBucket = this.mediaBucket;
-    const paths = [...new Set(
-      imageUrls
-        .map((url) => this.storagePathForOwnedMedia(url, uid, configuredBucket?.name))
-        .filter((path): path is string => path !== null),
-    )];
+    const paths = [
+      ...new Set(
+        imageUrls
+          .map((url) =>
+            this.storagePathForOwnedMedia(url, uid, configuredBucket?.name),
+          )
+          .filter((path): path is string => path !== null),
+      ),
+    ];
     if (paths.length === 0) return;
 
-    const bucket = configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
+    const bucket =
+      configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
 
     const results = await Promise.allSettled(
       paths.map((path) => bucket.file(path).delete()),
@@ -587,11 +601,9 @@ export class ProductService {
     let scannedProducts = 0;
 
     do {
-      const page = await this.productRepo.getPageByFilters(
-        normalizedQuery,
-        limit,
-        pageCursor,
-      );
+      const page = options.publicOnly
+        ? await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor, true)
+        : await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor);
       scannedPages += 1;
       scannedProducts += page.items.length;
 
@@ -613,7 +625,9 @@ export class ProductService {
       if (items.length >= limit) {
         const lastItem = items[items.length - 1];
         const moreAvailable = page.hasMore || hasUnconsumedMatch;
-        const lastCursor = page.cursors?.find((cursor) => cursor.id === lastItem.id);
+        const lastCursor = page.cursors?.find(
+          (cursor) => cursor.id === lastItem.id,
+        );
         return {
           items,
           limit,
@@ -697,7 +711,10 @@ export class ProductService {
         return false;
       }
 
-      if (!options.includeModerationHidden && this.isModerationHidden(product)) {
+      if (
+        !options.includeModerationHidden &&
+        this.isModerationHidden(product)
+      ) {
         return false;
       }
 
@@ -794,10 +811,12 @@ export class ProductService {
     return Buffer.from(
       JSON.stringify({
         createdAt: this.requireProductCreatedAt(product).toISOString(),
-        ...(timestamp instanceof Timestamp ? {
-          createdAtSeconds: timestamp.seconds,
-          createdAtNanoseconds: timestamp.nanoseconds,
-        } : {}),
+        ...(timestamp instanceof Timestamp
+          ? {
+              createdAtSeconds: timestamp.seconds,
+              createdAtNanoseconds: timestamp.nanoseconds,
+            }
+          : {}),
         id: product.id,
         signature: this.buildQuerySignature(query, viewerId),
       }),
@@ -995,6 +1014,7 @@ export interface ProductListQuery extends ProductListFilters {
 
 interface ProductPageOptions {
   availableOnly?: boolean;
+  publicOnly?: boolean;
   includeModerationHidden?: boolean;
   blockedCharityIds?: Set<string>;
 }

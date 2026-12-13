@@ -37,11 +37,12 @@ export class UserProfileService {
 
   async getUserProducts(
     ownerId: string,
-    viewerId: string,
+    viewerId: string | undefined,
     query: UserProductsQuery,
   ): Promise<UserProductsPage | null> {
-    const cursor = this.cursors.decode(query.cursor, ownerId, viewerId);
-    if (await this.blocks.isBlocked(viewerId, ownerId)) {
+    const cursorViewerId = viewerId ?? 'public';
+    const cursor = this.cursors.decode(query.cursor, ownerId, cursorViewerId);
+    if (viewerId && (await this.blocks.isBlocked(viewerId, ownerId))) {
       return {
         data: { products: [] },
         meta: { limit: query.limit, nextCursor: null, hasMore: false },
@@ -56,7 +57,7 @@ export class UserProfileService {
       cursor,
     );
     const nextCursor = page.nextPosition
-      ? this.cursors.encode(page.nextPosition, ownerId, viewerId)
+      ? this.cursors.encode(page.nextPosition, ownerId, cursorViewerId)
       : null;
     return {
       data: { products: page.products },

@@ -1,3 +1,4 @@
+const mockMarkRead = jest.fn();
 const mockSendTestEmail = jest.fn();
 
 jest.mock('../services/EmailService', () => ({
@@ -16,13 +17,13 @@ jest.mock('../repositories/DeviceTokenRepository', () => ({
 jest.mock('../repositories/NotificationRepository', () => ({
   NotificationRepository: jest.fn().mockImplementation(() => ({
     listForUser: jest.fn(),
-    markRead: jest.fn(),
+    markRead: mockMarkRead,
     markAllRead: jest.fn(),
     unreadCount: jest.fn(),
   })),
 }));
 
-import { sendTestResendEmail } from '../controllers/notificationController';
+import { markNotificationRead, sendTestResendEmail } from '../controllers/notificationController';
 
 const createResponse = () => {
   const res: any = {};
@@ -90,5 +91,24 @@ describe('notificationController.sendTestResendEmail', () => {
         message: 'Failed to send Resend test email',
       }),
     );
+  });
+});
+
+describe('markNotificationRead', () => {
+  beforeEach(() => { jest.clearAllMocks(); });
+
+  it('rejects an ambiguous notification ID', async () => {
+    const res = createResponse();
+    await markNotificationRead({ user: { uid: 'me' }, params: { id: ['a', 'b'] } } as any, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockMarkRead).not.toHaveBeenCalled();
+  });
+
+  it('marks a single notification for the authenticated user', async () => {
+    mockMarkRead.mockResolvedValueOnce(true);
+    const res = createResponse();
+    await markNotificationRead({ user: { uid: 'me' }, params: { id: 'a' } } as any, res);
+    expect(mockMarkRead).toHaveBeenCalledWith('me', 'a');
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

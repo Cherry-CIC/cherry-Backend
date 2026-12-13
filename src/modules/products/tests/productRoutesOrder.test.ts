@@ -52,6 +52,14 @@ jest.mock('../controllers/productController', () => ({
   getAllProductsWithDetails: jest.fn((_req, res) =>
     res.status(200).json({ handler: 'getAllProductsWithDetails' }),
   ),
+  getPublicProductsWithDetails: jest.fn((_req, res) =>
+    res.status(200).json({ handler: 'getPublicProductsWithDetails' }),
+  ),
+  getPublicProductWithDetails: jest.fn((req, res) =>
+    res
+      .status(200)
+      .json({ handler: 'getPublicProductWithDetails', id: req.params.id }),
+  ),
   getMyProducts: mockGetMyProducts,
   getMyLikedProducts: mockGetMyLikedProducts,
   updateProduct: jest.fn((_req, res) =>
