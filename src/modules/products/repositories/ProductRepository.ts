@@ -3,6 +3,7 @@ import {
   assertOwnedProductImages,
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
+import { publicationPermitsDisplay } from '../../../shared/utils/publicListing';
 import { parseListingEdit } from '../validators/productValidator';
 import type { UpdateProductData } from '../services/ProductService';
 import { firestore } from '../../../shared/config/firebaseConfig';
@@ -67,12 +68,13 @@ export class ProductRepository {
     };
   }
 
-  async getById(id: string): Promise<Product | null> {
+  async getById(id: string, publicOnly = false): Promise<Product | null> {
     const doc = await this.db.collection(this.collectionName).doc(id).get();
     if (!doc.exists) {
       return null;
     }
     const data = doc.data()!;
+    if (publicOnly && !publicationPermitsDisplay(data)) return null;
     return this.mapToProduct(doc.id, data);
   }
 
@@ -300,6 +302,7 @@ export class ProductRepository {
     filters: ProductListFilters = {},
     limit: number,
     cursor?: ProductQueryCursor,
+    publicOnly = false,
   ): Promise<ProductQueryPage> {
     let query: FirebaseFirestore.Query = this.db.collection(
       this.collectionName,
@@ -349,7 +352,16 @@ export class ProductRepository {
     const docs = snapshot.docs.slice(0, limit);
 
     return {
-      items: docs.map((doc) => this.mapToProduct(doc.id, doc.data())),
+      items: docs.map((doc) => {
+        const data = doc.data();
+        // Preserve the scan position even when a whole batch is unpublished.
+        // Check the raw status before legacy stock normalisation can change it.
+        const product = this.mapToProduct(doc.id, data);
+        if (publicOnly && !publicationPermitsDisplay(data)) {
+          product.status = 'unlisted';
+        }
+        return product;
+      }),
       hasMore: snapshot.docs.length > limit,
       cursors: docs.map((doc) => ({
         id: doc.id,

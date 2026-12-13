@@ -195,3 +195,57 @@ describe('OrderRepository.finalizePendingOrder', () => {
     expect(transaction.set).not.toHaveBeenCalled();
   });
 });
+
+describe('OrderRepository.getPurchasedProductIds', () => {
+  const paidQuery = () => {
+    const query = {
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      get: jest.fn(),
+    };
+    mockFirestore.collection.mockReturnValueOnce(query);
+    return query;
+  };
+
+  it('reads only product IDs from paid orders and detects overflow before deduplication', async () => {
+    const query = paidQuery();
+    const docs = Array.from({ length: 51 }, (_, i) => ({
+      get: (field: string) =>
+        field === 'productId' ? (i === 50 ? 'extra' : 'product-1') : undefined,
+    }));
+    query.get.mockResolvedValue({ docs, size: docs.length });
+
+    const result = await new OrderRepository().getPurchasedProductIds(
+      'buyer-1',
+    );
+
+    expect(mockFirestore.collection).toHaveBeenCalledWith('orders');
+    expect(query.where).toHaveBeenCalledWith('userId', '==', 'buyer-1');
+    expect(query.where).toHaveBeenCalledWith(
+      'paymentStatus',
+      '==',
+      'succeeded',
+    );
+    expect(query.select).toHaveBeenCalledWith('productId');
+    expect(query.limit).toHaveBeenCalledWith(51);
+    expect(result).toEqual({ ids: ['product-1'], hasMore: true });
+  });
+
+  it('checks one product against paid orders without loading order fields', async () => {
+    const query = paidQuery();
+    query.get.mockResolvedValue({ empty: false });
+    expect(
+      await new OrderRepository().hasPurchasedProduct('buyer-1', 'p1'),
+    ).toBe(true);
+    expect(query.where).toHaveBeenCalledWith('userId', '==', 'buyer-1');
+    expect(query.where).toHaveBeenCalledWith(
+      'paymentStatus',
+      '==',
+      'succeeded',
+    );
+    expect(query.where).toHaveBeenCalledWith('productId', '==', 'p1');
+    expect(query.limit).toHaveBeenCalledWith(1);
+    expect(query.select).toHaveBeenCalledWith();
+  });
+});

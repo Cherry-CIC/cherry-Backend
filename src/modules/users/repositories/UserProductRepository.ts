@@ -1,3 +1,4 @@
+import { publicationPermitsDisplay } from '../../../shared/utils/publicListing';
 import { FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { firestore } from '../../../shared/config/firebaseConfig';
 import { calculateSecurityFeePence } from '../../../shared/config/checkoutConfig';
@@ -48,47 +49,6 @@ const validMoney = (value: unknown): value is number =>
   value >= 0 &&
   Number.isSafeInteger(gbpToPence(value));
 
-/**
- * Legacy products may have no status or visibility/moderation fields. Their
- * established publication rule is positive stock. Missing fields retain
- * that rule; explicitly stored states must be recognised and displayable. Future
- * moderation schemas must update this policy and the cursor policy version.
- */
-const publicationPermitsDisplay = (
-  data: FirebaseFirestore.DocumentData,
-): boolean => {
-  if (
-    (data.visibility !== undefined && data.visibility !== 'public') ||
-    (data.moderationStatus !== undefined &&
-      data.moderationStatus !== 'approved') ||
-    (data.publicationStatus !== undefined &&
-      data.publicationStatus !== 'published') ||
-    data.moderation !== undefined ||
-    data.publication !== undefined
-  ) {
-    return false;
-  }
-
-  const flags = [
-    'deleted',
-    'isDeleted',
-    'removed',
-    'isRemoved',
-    'hidden',
-    'isHidden',
-    'moderationHidden',
-  ];
-  if (
-    flags.some((field) => data[field] !== undefined && data[field] !== false)
-  ) {
-    return false;
-  }
-
-  return ['deletedAt', 'removedAt', 'hiddenAt'].every(
-    (field) => data[field] === undefined || data[field] === null,
-  );
-};
-
 /** Explicit projection prevents private relations and future fields leaking. */
 const mapUserProduct = (
   id: string,
@@ -98,9 +58,6 @@ const mapUserProduct = (
   if (
     ownerId === 'deleted_user' ||
     data.userId !== ownerId ||
-    (data.status !== undefined && data.status !== 'active') ||
-    !Number.isSafeInteger(data.number) ||
-    data.number <= 0 ||
     !publicationPermitsDisplay(data)
   ) {
     return null;

@@ -62,6 +62,24 @@ const database = (records: Listing[]) => {
 };
 
 describe('Marketplace category search pagination', () => {
+  it('pages past unpublished matches without exposing them or skipping a public item', async () => {
+    const { service } = database([
+      listing('draft', 9000000, { status: 'draft' }),
+      listing('private', 8000000, { visibility: 'private' }),
+      listing('first', 7000000),
+      listing('removed', 6000000, { removed: true }),
+      listing('second', 5000000),
+      listing('third', 4000000),
+    ]);
+    const query = { limit: 2, categoryId: 'women', search: 'coat' };
+    const first = await service.getPaginatedProductsWithDetails(query);
+    expect(first.items.map((item) => item.id)).toEqual(['first', 'second']);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await service.getPaginatedProductsWithDetails({ ...query, cursor: first.nextCursor! });
+    expect(second.items.map((item) => item.id)).toEqual(['third']);
+    expect(second.nextCursor).toBeNull();
+  });
+
   it('retains matches left over in the final scanned batch', async () => {
     const { service } = database([
       listing('first', 9000000),
