@@ -26,6 +26,7 @@ const getDeliveryState = (
   | 'preparing'
   | 'shipped'
   | 'out_for_delivery'
+  | 'awaiting_collection'
   | 'awaiting_confirmation'
   | 'confirmed'
   | 'disputed'
@@ -40,16 +41,20 @@ const getDeliveryState = (
     return 'confirmed';
   }
 
-  if (order.status === 'delivered') {
-    return 'awaiting_confirmation';
-  }
-
   if (order.status === 'cancelled') {
     return 'cancelled';
   }
 
   if (order.status === 'failed' || order.shipmentStatus === 'exception') {
     return 'failed';
+  }
+
+  if (shipment?.pickupStatus === 'awaiting_collection') {
+    return 'awaiting_collection';
+  }
+
+  if (order.status === 'delivered') {
+    return 'awaiting_confirmation';
   }
 
   if (order.shipmentStatus === 'out_for_delivery') {
@@ -76,6 +81,7 @@ const getDeliveryLabel = (
     | 'preparing'
     | 'shipped'
     | 'out_for_delivery'
+    | 'awaiting_collection'
     | 'awaiting_confirmation'
     | 'confirmed'
     | 'disputed'
@@ -92,6 +98,8 @@ const getDeliveryLabel = (
       return 'On the way';
     case 'out_for_delivery':
       return 'Out for delivery';
+    case 'awaiting_collection':
+      return 'Ready to collect';
     case 'awaiting_confirmation':
       return 'Awaiting your confirmation';
     case 'confirmed':
@@ -146,13 +154,18 @@ const parseDisputeReason = (value: unknown): OrderDisputeReason | null => {
 
 const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
   const deliveryState = getDeliveryState(order, shipment);
+  // Older clients start their 48 hours from deliveredAt. Never send the
+  // locker arrival as the buyer's receipt time, even on legacy records.
+  const deliveredAt = shipment?.pickupStatus === 'awaiting_collection'
+    ? null
+    : shipment?.collectedAt ?? shipment?.deliveredAt ?? null;
 
   return {
     ...order,
     paymentState: 'paid' as const,
     deliveryState,
     deliveryLabel: getDeliveryLabel(deliveryState),
-    deliveredAt: shipment?.deliveredAt ?? null,
+    deliveredAt,
     canTrack: Boolean(shipment?.trackingUrl),
     trackingNumber: shipment?.trackingNumber ?? null,
     trackingUrl: shipment?.trackingUrl ?? null,
@@ -164,11 +177,14 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
           provider: shipment.provider ?? null,
           carrier: shipment.carrier ?? null,
           status: shipment.status,
+          pickupStatus: shipment.pickupStatus ?? null,
           trackingNumber: shipment.trackingNumber ?? null,
           trackingUrl: shipment.trackingUrl ?? null,
           shippingLabelAvailable: Boolean(shipment.labelUrl),
           pickupPoint: shipment.pickupPoint ?? order.pickupPoint,
-          deliveredAt: shipment.deliveredAt ?? null,
+          collectionDeadlineAt: shipment.collectionDeadlineAt ?? null,
+          collectedAt: shipment.collectedAt ?? null,
+          deliveredAt,
           createdAt: shipment.createdAt,
           updatedAt: shipment.updatedAt,
         }
@@ -673,7 +689,8 @@ export const confirmOrderReceived = async (
       return;
     }
 
-    if (!canBuyerConfirmReceived(order)) {
+    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
+    if (shipment?.pickupStatus === 'awaiting_collection' || !canBuyerConfirmReceived(order)) {
       ResponseHandler.conflict(
         res,
         'Order cannot be confirmed received',
@@ -695,8 +712,6 @@ export const confirmOrderReceived = async (
       buyerConfirmedReceivedAt,
       status: 'delivered' as const,
     };
-
-    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
 
     ResponseHandler.success(
       res,

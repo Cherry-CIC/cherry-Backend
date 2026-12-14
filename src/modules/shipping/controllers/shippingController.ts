@@ -237,25 +237,28 @@ export const handleSendcloudWebhook = async (
       const shipment = await shipmentRepo.getShipmentBySendcloudId(parcel.id);
 
       if (shipment) {
-        const status = mapSendcloudStatusToShipmentStatus(
-          parcel.status?.message,
-        );
+        const carrierStatus = mapSendcloudStatusToShipmentStatus(parcel.status?.message);
 
         const orderRepo = new OrderRepository();
         const order = await orderRepo.getOrderById(shipment.orderId);
-        const eventDate = webhookTime(timestamp) ?? new Date();
+        const reportedTime = webhookTime(timestamp);
         const isPickupOrder = order?.deliveryType === 'pickup_point' || shipment.deliveryType === 'pickup_point';
         const isCollected = isPickupOrder && isShipmentCollectedByCustomer(parcel.status?.message);
         const isPickupReady = isPickupOrder && (
-          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
+          carrierStatus === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
         ) && !isCollected;
+        // Delivery to a pickup point is not receipt by the buyer.
+        const status = isPickupReady ? 'en_route' : carrierStatus;
+        const pickupStatus = isCollected ? 'collected' : isPickupReady ? 'awaiting_collection' : undefined;
+        // A timestamp predating the shipment cannot be its arrival or pickup.
+        // Receipt time can anchor a deadline but cannot order carrier events.
+        const now = new Date();
+        const eventTime = pickupStatus && (
+          !reportedTime || reportedTime < shipment.createdAt || reportedTime > now
+        ) ? null : reportedTime;
+        const eventDate = eventTime ?? now;
         const collectionDeadlineAt = isPickupReady && !shipment.collectionDeadlineAt
           ? new Date(eventDate.getTime() + sendcloudConfig.pickupCollectionWindowHours * 60 * 60 * 1000)
-          : undefined;
-        const pickupStatus = isPickupOrder && (
-          status === 'delivered' || isShipmentAwaitingCustomerPickup(parcel.status?.message)
-        )
-          ? isCollected ? 'collected' : 'awaiting_collection'
           : undefined;
         const orderUpdates: Partial<Order> = {
           shipmentStatus: status,
@@ -282,10 +285,10 @@ export const handleSendcloudWebhook = async (
             trackingUrl: parcel.tracking_url,
           },
           orderUpdates,
-          webhookTime(timestamp),
+          eventTime,
         );
 
-        if (updated && order) {
+        if (updated === true && order) {
           if (isPickupOrder && isCollected) {
             await sendNotificationEventSafely('pickup_collected', {
               userId: order.userId,
@@ -353,7 +356,9 @@ export const handleSendcloudWebhook = async (
           }
         }
 
-        console.log(`Updated shipment ${shipment.id} to status: ${status}`);
+        if (updated) {
+          console.log(`Updated shipment ${shipment.id} to status: ${status}`, { pickupStatus });
+        }
       }
     }
 
