@@ -46,6 +46,27 @@ describe('deliveredAt persistence', () => {
     expect(documents['shipments/s'].deliveredAt.toMillis()).toBe(time(15).getTime());
   });
 
+  it('restores pickup after a temporary exception only on a newer event, keeping the first deadline', async () => {
+    const ready = { status: 'en_route', pickupStatus: 'awaiting_collection' } as const;
+    const shipped = { status: 'shipped', shipmentStatus: 'en_route' } as const;
+    await repo.applyTrackingEvent(shipment, { ...ready, collectionDeadlineAt: time(82) }, shipped, time(10));
+    await repo.applyTrackingEvent(shipment, { status: 'exception' }, { status: 'failed' }, time(12));
+    for (const stale of [null, time(11), time(12)]) {
+      expect(await repo.applyTrackingEvent(shipment, ready, shipped, stale)).toBe(false);
+    }
+    expect(documents['orders/o'].status).toBe('failed');
+
+    // A concurrent handler may have computed a new deadline before the first write.
+    const retry = { ...ready, collectionDeadlineAt: time(85) };
+    expect(await repo.applyTrackingEvent(shipment, retry, shipped, time(13))).toBe('restored');
+    expect(documents['orders/o']).toMatchObject(shipped);
+    expect(documents['shipments/s']).toMatchObject({ ...ready, lastTrackingEventMs: time(13).getTime() });
+    expect(documents['shipments/s'].collectionDeadlineAt.toMillis()).toBe(time(82).getTime());
+    expect(await repo.applyTrackingEvent(shipment, ready, shipped, time(14))).toBe(false);
+    await repo.applyTrackingEvent(shipment, { status: 'cancelled' }, { status: 'cancelled' }, time(15));
+    expect(await repo.applyTrackingEvent(shipment, ready, shipped, time(16))).toBe(false);
+  });
+
   it('accepts delayed collection after an untimed ready event without advancing carrier time', async () => {
     await repo.applyTrackingEvent(shipment, { status: 'en_route' }, {}, time(9));
     const ready = { status: 'en_route', pickupStatus: 'awaiting_collection', collectionDeadlineAt: time(84) } as const;

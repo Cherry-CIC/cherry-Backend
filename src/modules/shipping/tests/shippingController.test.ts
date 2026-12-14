@@ -331,6 +331,22 @@ describe('shippingController', () => {
     expect(update.collectionDeadlineAt.getTime()).toBeGreaterThanOrEqual(before + 72 * 60 * 60 * 1000);
   });
 
+  it('does not repeat the ready notification or schedule reminders on recovery', async () => {
+    mockGetShipmentBySendcloudId.mockResolvedValue({
+      id: 'shipment-1', orderId: 'order-1', deliveryType: 'pickup_point',
+    });
+    mockGetOrderById.mockResolvedValue({ id: 'order-1', userId: 'user-1' });
+    mockApplyTrackingEvent.mockResolvedValueOnce('restored');
+    await handleSendcloudWebhook({ body: {
+      action: 'parcel_status_changed',
+      parcel: { id: 123, status: { message: 'Awaiting customer pickup' } },
+    } } as any, createResponse());
+
+    expect(mockApplyTrackingEvent).toHaveBeenCalledTimes(1);
+    expect(mockSendPushNotificationSafely).not.toHaveBeenCalled();
+    expect(mockSchedulePickupCollectionReminders).not.toHaveBeenCalled();
+  });
+
   it.each(['Delivered to pickup point', 'Awaiting customer pickup', 'Delivered'])(
     'keeps pickup orders in transit until collection for %s',
     async (message) => {

@@ -110,7 +110,7 @@ export class ShipmentRepository {
     shipmentUpdates: Partial<Shipment>,
     orderUpdates: Partial<Order>,
     sendcloudTime: Date | null,
-  ): Promise<boolean> {
+  ): Promise<boolean | 'restored'> {
     const shipmentRef = firestore.collection(this.collection).doc(shipment.id);
     const orderRef = firestore.collection('orders').doc(shipment.orderId);
     return firestore.runTransaction(async (tx) => {
@@ -133,33 +133,32 @@ export class ShipmentRepository {
         shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
           ? { collectedAt: eventDate }
           : {};
-      // A retry may have read the shipment before another webhook committed.
-      // Recheck inside the transaction to keep the first deadline and prevent
-      // a late ready event from reopening a collected parcel.
-      if (
-        shipmentUpdates.pickupStatus === 'awaiting_collection' &&
-        current.get('collectionDeadlineAt') != null
-      ) {
-        return false;
-      }
-      const correctsException = status === 'exception' &&
-        shipmentUpdates.pickupStatus === 'collected' && sendcloudTime != null &&
+      const newerAfterException = status === 'exception' && sendcloudTime != null &&
         (lastEvent == null || sendcloudTime.getTime() > lastEvent);
+      // Recheck inside the transaction: a concurrent handler may already
+      // have started the window. Recovery must not start or announce it again.
+      const existingWindow = shipmentUpdates.pickupStatus === 'awaiting_collection' &&
+        current.get('collectionDeadlineAt') != null;
+      if (existingWindow && !newerAfterException) return false;
+
+      const correctsException = newerAfterException && shipmentUpdates.pickupStatus === 'collected';
       if (
         current.get('pickupStatus') === 'collected' && !correctsException &&
         shipmentUpdates.status !== 'exception' && shipmentUpdates.status !== 'cancelled'
       ) {
         return false;
       }
+      const updates = { ...shipmentUpdates };
+      if (existingWindow) delete updates.collectionDeadlineAt;
       tx.update(shipmentRef, {
-        ...Object.fromEntries(Object.entries(shipmentUpdates).filter(([, value]) => value !== undefined)),
+        ...Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined)),
         ...deliveredAtUpdate,
         ...collectedAtUpdate,
         ...(sendcloudTime && { lastTrackingEventMs: sendcloudTime.getTime() }),
         updatedAt: new Date(),
       });
       tx.update(orderRef, { ...orderUpdates });
-      return true;
+      return existingWindow ? 'restored' : true;
     });
   }
 

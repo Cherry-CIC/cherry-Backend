@@ -288,7 +288,7 @@ export const handleSendcloudWebhook = async (
           eventTime,
         );
 
-        if (updated && order) {
+        if (updated === true && order) {
           if (isPickupOrder && isCollected) {
             await sendNotificationEventSafely('pickup_collected', {
               userId: order.userId,
