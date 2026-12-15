@@ -1,3 +1,10 @@
+import {
+  CASES,
+  ListingEvidence,
+  listingDetails,
+  isClosed,
+  threeMonthsAfter,
+} from '../services/ListingEvidence';
 import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { firestore } from '../../../shared/config/firebaseConfig';
 import { ListingSafetyError } from '../../../shared/utils/listingSafety';
@@ -25,7 +32,10 @@ export interface ReportPage {
 }
 
 export class ReportRepository {
-  constructor(private readonly db = firestore) {}
+  constructor(
+    private readonly db = firestore,
+    private readonly evidence = new ListingEvidence(db),
+  ) {}
 
   async create(input: CreateReportInput): Promise<Report> {
     const ref = this.db.collection('reports').doc();
@@ -91,46 +101,163 @@ export class ReportRepository {
     return doc.exists ? this.map(doc.id, doc.data()!) : null;
   }
 
+  async detail(id: string) {
+    const report = await this.getById(id);
+    if (!report) return null;
+    if (report.targetType !== 'product') return { report, listing: null };
+    if (!/^[a-zA-Z0-9_-]{3,50}$/.test(report.targetId))
+      return { report, listing: { state: 'unavailable' } };
+    const target = report.targetId;
+    const [product, evidence] = await this.db.getAll(
+      this.db.collection('products').doc(target),
+      this.db.collection(CASES).doc(target),
+    );
+    const live = product.data();
+    const saved = evidence.data();
+    if (live) {
+      return {
+        report,
+        listing: {
+          ...listingDetails(live),
+          state:
+            live.hidden || live.moderationStatus === 'hidden'
+              ? 'hidden'
+              : live.status === 'sold' || live.status === 'unlisted'
+                ? live.status
+                : 'live',
+          imageCount: live.product_images?.length ?? 0,
+        },
+      };
+    }
+    if (!saved?.removedAt) return { report, listing: { state: 'unavailable' } };
+    return {
+      report,
+      listing: {
+        ...(saved.discard ? {} : listingDetails(saved.listing ?? {})),
+        state: 'deleted',
+        removedAt: saved.removedAt.toDate(),
+        imageCount: saved.discard ? 0 : saved.imageCount,
+        appeal: saved.appeal === true,
+        pending: !!saved.sources && !saved.discard,
+        purgeAt: saved.purgeAt?.toDate() ?? null,
+      },
+    };
+  }
+
+  async photo(id: string, index: number) {
+    const report = await this.getById(id);
+    if (
+      report?.targetType !== 'product' ||
+      !/^[a-zA-Z0-9_-]{3,50}$/.test(report.targetId) ||
+      !Number.isSafeInteger(index) ||
+      index < 0
+    )
+      return null;
+    const target = report.targetId;
+    const [product, evidence] = await this.db.getAll(
+      this.db.collection('products').doc(target),
+      this.db.collection(CASES).doc(target),
+    );
+    const live = product.data();
+    const saved = evidence.data();
+    if (live && index < live.product_images?.length)
+      return this.evidence.image(target, index, live);
+    if (!saved?.removedAt || saved.discard || index >= saved.imageCount)
+      return null;
+    return this.evidence.image(target, index);
+  }
+
   async updateStatus(
     id: string,
     status: ReportStatus,
     adminId: string,
     note?: string,
+    retainForAppeal = false,
   ): Promise<Report | null> {
     const ref = this.db.collection('reports').doc(id);
-    const updates: Record<string, unknown> = {
-      status,
-      updatedAt: FieldValue.serverTimestamp(),
-      ...(note ? { adminNote: note } : {}),
-    };
-    if (status === 'resolved' || status === 'rejected') {
-      updates.resolvedAt = FieldValue.serverTimestamp();
-      updates.resolvedBy = adminId;
-    } else {
-      updates.resolvedAt = FieldValue.delete();
-      updates.resolvedBy = FieldValue.delete();
-    }
+    const closed = isClosed(status);
     const exists = await this.db.runTransaction(async (transaction) => {
       const doc = await transaction.get(ref);
       if (!doc.exists) return false;
       const data = doc.data()!;
-      if (
-        data.targetType === 'product' &&
-        (status === 'open' || status === 'reviewing')
-      ) {
-        const productRef = await this.requireProduct(
-          transaction,
-          data.targetId,
-          true,
-        );
-        transaction.update(productRef, {
-          reportRevision: FieldValue.increment(1),
-        });
+      const updates: Record<string, unknown> = {
+        status,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(note ? { adminNote: note } : {}),
+      };
+      if (closed && (!isClosed(data.status) || data.targetType !== 'product')) {
+        updates.resolvedAt = FieldValue.serverTimestamp();
+        updates.resolvedBy = adminId;
+      } else if (!closed) {
+        updates.resolvedAt = FieldValue.delete();
+        updates.resolvedBy = FieldValue.delete();
+      }
+      let clean: string | undefined;
+      if (data.targetType === 'product') {
+        const target = data.targetId;
+        if (!/^[a-zA-Z0-9_-]{3,50}$/.test(target)) {
+          throw new ListingSafetyError(
+            400,
+            'INVALID_TARGET',
+            'Invalid listing identifier.',
+          );
+        }
+        const caseRef = this.db.collection(CASES).doc(target);
+        if (!closed) {
+          const product = await this.requireProduct(transaction, target, true);
+          transaction.update(product, {
+            reportRevision: FieldValue.increment(1),
+          });
+          transaction.set(
+            caseRef,
+            { purgeAt: FieldValue.delete(), discard: FieldValue.delete() },
+            { merge: true },
+          );
+        } else if (!isClosed(data.status)) {
+          const evidence = (await transaction.get(caseRef)).data();
+          const product = await transaction.get(
+            this.db.collection('products').doc(target),
+          );
+          const reports = await transaction.get(
+            this.db.collection('reports').where('targetId', '==', target),
+          );
+          const related = reports.docs.filter(
+            (r) => r.get('targetType') === 'product',
+          );
+          const held =
+            evidence?.retentionHold ||
+            product.get('retentionHold') ||
+            related.some((r) => r.get('retentionHold'));
+          if (!held) {
+            updates.reporterId = FieldValue.delete();
+            updates.message = FieldValue.delete();
+          }
+          if (retainForAppeal && evidence?.listing) {
+            transaction.set(caseRef, { appeal: true }, { merge: true });
+          }
+          if (related.every((r) => r.id === id || isClosed(r.get('status')))) {
+            const changes: FirebaseFirestore.DocumentData = {
+              purgeAt: threeMonthsAfter(new Date()),
+            };
+            if (
+              evidence?.removedAt &&
+              !held &&
+              !retainForAppeal &&
+              !evidence.appeal
+            ) {
+              changes.discard = true;
+              if (!evidence.lease) changes.mediaDue = new Date();
+              clean = target;
+            }
+            transaction.set(caseRef, changes, { merge: true });
+          }
+        }
       }
       transaction.update(ref, updates);
-      return true;
+      return { clean };
     });
     if (!exists) return null;
+    if (exists.clean) await this.evidence.tryMedia(exists.clean);
     return this.getById(id);
   }
 
@@ -142,8 +269,16 @@ export class ReportRepository {
     const ref = this.db.collection('products').doc(productId);
     const product = await transaction.get(ref);
     if (!product.exists && allowEvidence) {
-      const evidence = this.db.collection('reported_listing_evidence').doc(productId);
-      if ((await transaction.get(evidence)).exists) return evidence;
+      const evidence = this.db.collection(CASES).doc(productId);
+      const saved = (await transaction.get(evidence)).data();
+      if (saved?.discard && saved.lease) {
+        throw new ListingSafetyError(
+          409,
+          'LISTING_REVIEW_REQUIRED',
+          'Clean-up in progress. Please retry.',
+        );
+      }
+      if (saved?.removedAt) return evidence;
     }
     if (!product.exists) {
       throw new ListingSafetyError(

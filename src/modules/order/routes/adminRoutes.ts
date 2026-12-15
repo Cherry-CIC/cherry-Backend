@@ -11,6 +11,7 @@ import {
 } from '../../../disputes/DisputeAdminController';
 import {
 	getAdminReport,
+	getAdminReportPhoto,
 	listAdminReports,
 	updateAdminReportStatus,
 } from '../../reports/controllers/reportController';
@@ -355,7 +356,7 @@ router.get('/reports', authMiddleware, adminMiddleware, listAdminReports);
  *         description: Firestore report document ID.
  *     responses:
  *       200:
- *         description: Report fetched
+ *         description: Report and listing details, including deletion time and available photo count
  *       400:
  *         description: Report ID is required
  *       401:
@@ -368,6 +369,24 @@ router.get('/reports', authMiddleware, adminMiddleware, listAdminReports);
  *         description: Failed to fetch report
  */
 router.get('/reports/:reportId', authMiddleware, adminMiddleware, getAdminReport);
+
+/**
+ * @swagger
+ * /api/admin/reports/{reportId}/photos/{index}:
+ *   get:
+ *     summary: Read a report photo by zero-based index
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: reportId, required: true, schema: { type: string } }
+ *       - { in: path, name: index, required: true, schema: { type: integer, minimum: 0 } }
+ *     responses:
+ *       200: { description: Private image bytes }
+ *       403: { description: Admin access required }
+ *       404: { description: Photo unavailable }
+ */
+router.get('/reports/:reportId/photos/:index', authMiddleware, adminMiddleware, getAdminReportPhoto);
 
 /**
  * @swagger
@@ -402,6 +421,9 @@ router.get('/reports/:reportId', authMiddleware, adminMiddleware, getAdminReport
  *                 type: string
  *                 maxLength: 2000
  *                 example: Reviewing seller history before action.
+ *               retainForAppeal:
+ *                 type: boolean
+ *                 description: Keep deleted listing evidence for an appeal until expiry. Requires a note at closure.
  *     responses:
  *       200:
  *         description: Report updated

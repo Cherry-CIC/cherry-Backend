@@ -180,6 +180,7 @@ describe('reportController', () => {
       'resolved',
       'admin-1',
       'Handled',
+      false,
     );
   });
 });

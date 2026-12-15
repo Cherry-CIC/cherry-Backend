@@ -15,7 +15,7 @@ export const REPORT_STATUSES: ReportStatus[] = [
 
 export interface Report {
   id: string;
-  reporterId: string;
+  reporterId?: string;
   targetType: ReportTargetType;
   targetId: string;
   reason: string;

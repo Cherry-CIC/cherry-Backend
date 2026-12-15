@@ -11,6 +11,7 @@ const createFixture = () => {
     targetId: 'product-1',
     reason: 'prohibited_item',
     status: 'resolved',
+    resolvedAt: new Date(),
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -26,6 +27,7 @@ const createFixture = () => {
       exists: true,
       data: () => (ref === reportRef ? report : {}),
     })),
+    set: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
   };
@@ -175,7 +177,7 @@ describe('ReportRepository', () => {
         expect.objectContaining({
           status,
           adminNote: 'Reviewed',
-          resolvedBy: 'admin-1',
+          updatedAt: expect.anything(),
         }),
       );
     },

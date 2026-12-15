@@ -77,6 +77,7 @@ export const listAdminReports = async (
   const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
 
   if (
+    (cursor && !isSafeTargetIdentifier(cursor)) ||
     (status && !REPORT_STATUSES.includes(status as ReportStatus)) ||
     (targetType &&
       !REPORT_TARGET_TYPES.includes(targetType as ReportTargetType)) ||
@@ -111,17 +112,18 @@ export const getAdminReport = async (
   res: Response,
 ): Promise<void> => {
   const reportId = safeString(req.params.reportId);
-  if (!reportId) {
+  if (!reportId || !isSafeTargetIdentifier(reportId)) {
     ResponseHandler.badRequest(res, 'Report ID is required');
     return;
   }
   try {
-    const report = await new ReportRepository().getById(reportId);
-    if (!report) {
+    const detail = await new ReportRepository().detail(reportId);
+    if (!detail) {
       ResponseHandler.notFound(res, 'Report not found');
       return;
     }
-    ResponseHandler.success(res, { report }, 'Report fetched');
+    res.set('Cache-Control', 'private, no-store');
+    ResponseHandler.success(res, detail, 'Report fetched');
   } catch {
     console.error('reports.get_failed');
     ResponseHandler.internalServerError(res, 'Failed to fetch report');
@@ -135,10 +137,14 @@ export const updateAdminReportStatus = async (
   const reportId = safeString(req.params.reportId);
   const status = safeString(req.body?.status);
   const note = safeString(req.body?.note) || undefined;
+  const retain = req.body?.retainForAppeal;
   const adminId = (req as any).user?.uid;
   if (
     !reportId ||
+    !isSafeTargetIdentifier(reportId) ||
     !adminId ||
+    (retain !== undefined && typeof retain !== 'boolean') ||
+    (retain && (!note || !['resolved', 'rejected'].includes(status ?? ''))) ||
     !status ||
     !REPORT_STATUSES.includes(status as ReportStatus) ||
     (note && note.length > 2000)
@@ -152,6 +158,7 @@ export const updateAdminReportStatus = async (
       status as ReportStatus,
       adminId,
       note,
+      retain === true,
     );
     if (!report) {
       ResponseHandler.notFound(res, 'Report not found');
@@ -162,5 +169,37 @@ export const updateAdminReportStatus = async (
     if (sendListingSafetyError(res, error)) return;
     console.error('reports.update_failed');
     ResponseHandler.internalServerError(res, 'Failed to update report');
+  }
+};
+
+export const getAdminReportPhoto = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { reportId, index } = req.params;
+  if (
+    typeof reportId !== 'string' ||
+    typeof index !== 'string' ||
+    !isSafeTargetIdentifier(reportId) ||
+    !/^\d+$/.test(index)
+  ) {
+    ResponseHandler.badRequest(res, 'Invalid report photo');
+    return;
+  }
+  try {
+    const photo = await new ReportRepository().photo(reportId, Number(index));
+    if (!photo) {
+      ResponseHandler.notFound(res, 'Photo unavailable');
+      return;
+    }
+    res
+      .set({
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Type': photo.type,
+      })
+      .send(photo.bytes);
+  } catch {
+    ResponseHandler.internalServerError(res, 'Unable to load photo');
   }
 };

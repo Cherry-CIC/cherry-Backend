@@ -1,7 +1,12 @@
-// FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node scripts/test-reported-deletion.js
+// See docs/reported-listing-deletion.md for local emulator setup.
 const assert = require('node:assert/strict');
 assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^127\.0\.0\.1:\d+$/);
 process.env.FIREBASE_PROJECT_ID = 'demo-cherry-deletion';
+assert.match(
+  process.env.FIREBASE_STORAGE_EMULATOR_HOST || '',
+  /^127\.0\.0\.1:\d+$/,
+);
+process.env.FIREBASE_STORAGE_BUCKET = 'demo-cherry-deletion.appspot.com';
 process.env.FIREBASE_API_KEY = 'demo-key';
 process.env.NODE_ENV = 'production';
 require('ts-node/register/transpile-only');
@@ -19,11 +24,11 @@ const {
 async function test() {
   const products = new ProductRepository(db);
   const reports = new ReportRepository(db);
-  const removed = [];
-  const bucket = {
-    name: 'demo.appspot.com',
-    file: (path) => ({ delete: async () => removed.push(path) }),
-  };
+  const bucket = require('firebase-admin/storage').getStorage().bucket();
+  const {
+    ListingEvidence,
+  } = require('../src/modules/reports/services/ListingEvidence');
+  const jobs = new ListingEvidence(db);
   const service = new ProductService(products, null, null, null, null, bucket);
   for (const statuses of [
     ['open'],
@@ -41,12 +46,20 @@ async function test() {
       status: 'active',
       number: 1,
       product_images: [
-        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/' +
+        'https://firebasestorage.googleapis.com/v0/b/demo-cherry-deletion.appspot.com/o/' +
           encodeURIComponent(path) +
           '?alt=media',
       ],
     };
     await ref.set(listing);
+    const photo = bucket.file(path);
+    await photo.save(Buffer.from('sample'), {
+      resumable: false,
+      metadata: {
+        contentType: 'image/jpeg',
+        metadata: { firebaseStorageDownloadTokens: 'public-token' },
+      },
+    });
     const like = db.doc('user_likes/' + id);
     await like.set({ productId: id });
     const cases = [];
@@ -55,6 +68,9 @@ async function test() {
       await report.set({
         targetType: 'product',
         targetId: id,
+        reporterId: 'user',
+        message: 'test message',
+        reason: 'test',
         status,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -84,7 +100,7 @@ async function test() {
     });
     await order.delete();
     assert.equal((await ref.get()).exists, true);
-    assert.equal(removed.includes(path), false);
+    assert.equal((await photo.exists())[0], true);
     assert.equal(await service.deleteProduct(id, 'owner'), true);
     assert.equal(await products.getById(id), null);
     assert.equal(
@@ -95,19 +111,50 @@ async function test() {
     const evidence = await db.doc('reported_listing_evidence/' + id).get();
     const retained = statuses.some((s) => ['open', 'reviewing'].includes(s));
     assert.equal(evidence.exists, retained);
-    assert.equal(removed.includes(path), !retained);
+    assert.equal((await photo.exists())[0], false);
     if (retained) {
       assert.deepEqual(evidence.get('listing'), {
         name: listing.name,
         userId: listing.userId,
-        product_images: listing.product_images,
       });
+      const archive = bucket.file('report-evidence/' + id + '/0');
+      assert.equal(
+        (await archive.getMetadata())[0].metadata
+          ?.firebaseStorageDownloadTokens,
+        undefined,
+      );
+      assert.equal(
+        (await reports.photo(cases[0].id, 0)).bytes.toString(),
+        'sample',
+      );
+      const detail = await reports.detail(cases[0].id);
+      assert.equal(detail.listing.state, 'deleted');
+      assert.ok(!JSON.stringify(detail).includes('public-token'));
       for (const report of cases) {
         assert.equal((await report.get()).get('status'), statuses[0]);
         await reports.updateStatus(report.id, 'reviewing', 'admin');
         await reports.updateStatus(report.id, 'resolved', 'admin');
         assert.equal((await report.get()).get('status'), 'resolved');
+        assert.equal((await report.get()).get('reporterId'), undefined);
+        assert.equal((await report.get()).get('message'), undefined);
+        assert.equal((await archive.exists())[0], report !== cases.at(-1));
       }
+      const closed = await evidence.ref.get();
+      assert.equal(closed.get('listing'), undefined);
+      const deadline = closed.get('purgeAt').toDate();
+      await jobs.runDue(new Date(deadline.getTime() - 1));
+      assert.ok((await cases[0].get()).exists);
+      await reports.updateStatus(cases[0].id, 'open', 'admin');
+      await jobs.runDue(deadline);
+      assert.ok((await cases[0].get()).exists);
+      await reports.updateStatus(cases[0].id, 'resolved', 'admin');
+      await evidence.ref.update({ retentionHold: true });
+      await jobs.runDue((await evidence.ref.get()).get('purgeAt').toDate());
+      assert.ok((await cases[0].get()).exists);
+      await evidence.ref.update({ retentionHold: false });
+      await jobs.runDue((await evidence.ref.get()).get('purgeAt').toDate());
+      assert.ok(!(await cases[0].get()).exists);
+      assert.ok(!(await evidence.ref.get()).exists);
       await assert.rejects(
         reports.create({
           targetType: 'product',
@@ -120,6 +167,73 @@ async function test() {
     }
     console.log('Passed', statuses);
   }
+  const ref = db.collection('products').doc();
+  const path = 'products/owner/' + ref.id + '.jpg';
+  const image = bucket.file(path);
+  const shared = db.collection('products').doc();
+  const item = {
+    userId: 'owner',
+    status: 'active',
+    name: 'Appeal',
+    product_images: ['gs://' + bucket.name + '/' + path],
+  };
+  await image.save(Buffer.from('appeal'), {
+    resumable: false,
+    metadata: { contentType: 'image/jpeg' },
+  });
+  await ref.set(item);
+  await shared.set(item);
+  const report = await reports.create({
+    targetId: ref.id,
+    targetType: 'product',
+    reason: 'test',
+    reporterId: 'user',
+  });
+  assert.equal((await reports.detail(report.id)).listing.state, 'live');
+  await service.deleteProduct(ref.id, 'owner');
+  assert.ok((await image.exists())[0]);
+  await reports.updateStatus(
+    report.id,
+    'resolved',
+    'admin',
+    'Pending appeal',
+    true,
+  );
+  assert.equal((await reports.photo(report.id, 0)).bytes.toString(), 'appeal');
+  const appeal = db.collection('reported_listing_evidence').doc(ref.id);
+  const deadline = (await appeal.get()).get('purgeAt').toDate();
+  await reports.updateStatus(report.id, 'resolved', 'admin', 'Note updated');
+  assert.equal(
+    (await appeal.get()).get('purgeAt').toMillis(),
+    deadline.getTime(),
+  );
+  await jobs.runDue(deadline);
+  assert.ok(!(await appeal.get()).exists);
+  assert.ok(
+    !(await bucket.file('report-evidence/' + ref.id + '/0').exists())[0],
+  );
+  assert.ok((await image.exists())[0]);
+  console.log('Passed shared photo and appeal expiry');
+  const race = db.collection('products').doc();
+  await race.set({ ...item, product_images: [] });
+  const [created, deleted] = await Promise.allSettled([
+    reports.create({
+      targetId: race.id,
+      targetType: 'product',
+      reason: 'test',
+      reporterId: 'user',
+    }),
+    service.deleteProduct(race.id, 'owner'),
+  ]);
+  assert.equal(deleted.status, 'fulfilled');
+  const archived = await db
+    .collection('reported_listing_evidence')
+    .doc(race.id)
+    .get();
+  if (created.status === 'rejected')
+    assert.equal(created.reason.code, 'LISTING_NOT_FOUND');
+  assert.equal(archived.exists, created.status === 'fulfilled');
+  console.log('Passed concurrent report and deletion');
 }
 test()
   .catch((error) => {

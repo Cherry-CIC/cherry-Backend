@@ -1,3 +1,4 @@
+import { CASES, ListingEvidence, listingDetails, isClosed } from '../../reports/services/ListingEvidence';
 import {
   assertOwner,
   assertOwnedProductImages,
@@ -34,7 +35,7 @@ export interface ProductQueryPage {
 }
 
 export class ProductRepository {
-  constructor(private readonly db: FirebaseFirestore.Firestore = firestore) {}
+  constructor(private readonly db: FirebaseFirestore.Firestore = firestore, private readonly evidence = new ListingEvidence(db)) {}
   private collectionName = 'products';
 
   async getAll(): Promise<Product[]> {
@@ -196,7 +197,7 @@ export class ProductRepository {
     status: 'active' | 'unlisted' | 'delete',
   ): Promise<Product | string[]> {
     const ref = this.db.collection(this.collectionName).doc(id);
-    const result = await this.db.runTransaction(async (tx): Promise<Product | string[]> => {
+    const result = await this.db.runTransaction(async (tx): Promise<Product | string[] | 'archive'> => {
       const doc = await tx.get(ref);
       if (!doc.exists)
         throw new ListingSafetyError(
@@ -217,7 +218,7 @@ export class ProductRepository {
         );
       if (
         status === 'delete' &&
-        (data.hasSales === true ||
+        (data.status === 'sold' || data.hasSales === true ||
           orders.docs.some(
             (order) => order.data().paymentStatus === 'succeeded',
           ))
@@ -248,26 +249,25 @@ export class ProductRepository {
           this.db.collection('reports').where('targetId', '==', id),
         );
         const needsReview = reports.docs.some(
-          (report) =>
-            report.get('targetType') === 'product' &&
-            !['resolved', 'rejected'].includes(report.get('status')),
+          report => report.get('targetType') === 'product' && !isClosed(report.get('status')),
         );
+        const evidence = this.db.collection(CASES).doc(id);
+        const previous = await tx.get(evidence);
+        if (previous.get('removedAt') || previous.get('retentionHold') ||
+            reports.docs.some(r => r.get('targetType') === 'product' && r.get('retentionHold'))) {
+          throw new ListingSafetyError(409, 'LISTING_REVIEW_REQUIRED', 'Listing under review.');
+        }
         if (needsReview) {
-          // Keep evidence outside every product query. Never overwrite an earlier case.
-          tx.create(this.db.collection('reported_listing_evidence').doc(id), {
-            listing: Object.fromEntries(
-              [
-                'userId', 'name', 'description', 'product_images', 'price',
-                'categoryId', 'charityId', 'quality', 'size', 'createdAt', 'updatedAt',
-              ]
-                .filter((key) => data[key] !== undefined)
-                .map((key) => [key, data[key]]),
-            ),
+          const sources = [...new Set<string>(data.product_images ?? [])];
+          tx.set(evidence, {
+            listing: listingDetails(data),
+            sources, imageCount: sources.length,
+            mediaDue: new Date(0),
             removedAt: FieldValue.serverTimestamp(),
           });
         }
         tx.delete(ref);
-        return needsReview ? [] : data.product_images ?? [];
+        return needsReview ? 'archive' : data.product_images ?? [];
       }
       if (data.status === status) return this.mapToProduct(id, data);
       const updates = {
@@ -277,8 +277,13 @@ export class ProductRepository {
       tx.update(ref, updates);
       return this.mapToProduct(id, { ...data, ...updates });
     });
-    if (status === 'delete') await this.deleteLikesByProductId(id);
-    return result;
+    if (status === 'delete') {
+      await Promise.all([
+        this.deleteLikesByProductId(id),
+        result === 'archive' ? this.evidence.tryMedia(id) : undefined,
+      ]);
+    }
+    return result === 'archive' ? [] : result;
   }
 
   private async deleteLikesByProductId(productId: string): Promise<void> {
