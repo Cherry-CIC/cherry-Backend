@@ -185,14 +185,23 @@ export class ListingEvidence {
           }
         }
         if (generation && !shared.has(path)) {
-          await source
-            .delete({
-              ifGenerationMatch: String(generation),
-              ignoreNotFound: true,
-            })
-            .catch((error) => {
-              if (error.code !== 412) throw error;
-            });
+          const current = await source.getMetadata().then(
+            ([m]) => m.generation,
+            (error) => {
+              if (!missing(error)) throw error;
+            },
+          );
+          if (String(current) === String(generation)) {
+            await bucket
+              .file(path, { generation: String(generation) })
+              .delete({
+                ifGenerationMatch: String(generation),
+                ignoreNotFound: true,
+              })
+              .catch((error) => {
+                if (error.code !== 412) throw error;
+              });
+          }
         }
       }
       if (discard) await dest.delete({ ignoreNotFound: true });

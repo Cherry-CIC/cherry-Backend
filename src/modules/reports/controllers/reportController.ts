@@ -136,13 +136,18 @@ export const updateAdminReportStatus = async (
 ): Promise<void> => {
   const reportId = safeString(req.params.reportId);
   const status = safeString(req.body?.status);
-  const note = safeString(req.body?.note) || undefined;
+  const note =
+    typeof req.body?.note === 'string' ? req.body.note.trim() : undefined;
+  const expected = req.body?.expected;
   const retain = req.body?.retainForAppeal;
   const adminId = (req as any).user?.uid;
   if (
     !reportId ||
     !isSafeTargetIdentifier(reportId) ||
     !adminId ||
+    (expected !== undefined &&
+      (typeof expected?.updatedAt !== 'string' ||
+        typeof expected?.deleted !== 'boolean')) ||
     (retain !== undefined && typeof retain !== 'boolean') ||
     (retain && (!note || !['resolved', 'rejected'].includes(status ?? ''))) ||
     !status ||
@@ -159,6 +164,7 @@ export const updateAdminReportStatus = async (
       adminId,
       note,
       retain === true,
+      expected,
     );
     if (!report) {
       ResponseHandler.notFound(res, 'Report not found');

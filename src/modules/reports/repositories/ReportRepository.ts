@@ -31,6 +31,13 @@ export interface ReportPage {
   hasMore: boolean;
 }
 
+function listingState(data: FirebaseFirestore.DocumentData) {
+  if (data.hidden || data.moderationStatus === 'hidden') return 'hidden';
+  return data.status === 'sold' || data.status === 'unlisted'
+    ? data.status
+    : 'live';
+}
+
 export class ReportRepository {
   constructor(
     private readonly db = firestore,
@@ -88,8 +95,61 @@ export class ReportRepository {
     }
     const snapshot = await query.limit(input.limit + 1).get();
     const docs = snapshot.docs.slice(0, input.limit);
+    const reports = docs.map((doc) => this.map(doc.id, doc.data()));
+    const ids = [
+      ...new Set(
+        reports
+          .filter(
+            (r) =>
+              r.targetType === 'product' &&
+              /^[a-zA-Z0-9_-]{3,50}$/.test(r.targetId),
+          )
+          .map((r) => r.targetId),
+      ),
+    ];
+    const listings = new Map<string, { state: string; name?: string }>();
+    if (ids.length) {
+      const products = await this.db.getAll(
+        ...ids.map((id) => this.db.collection('products').doc(id)),
+        { fieldMask: ['name', 'hidden', 'moderationStatus', 'status'] },
+      );
+      for (const product of products) {
+        const data = product.data();
+        if (data)
+          listings.set(product.id, {
+            name: data.name,
+            state: listingState(data),
+          });
+      }
+      const missing = ids.filter((id) => !listings.has(id));
+      if (missing.length) {
+        const snapshots = await this.db.getAll(
+          ...missing.map((id) => this.db.collection(CASES).doc(id)),
+          { fieldMask: ['removedAt', 'discard', 'listing.name'] },
+        );
+        for (const doc of snapshots) {
+          listings.set(
+            doc.id,
+            doc.get('removedAt')
+              ? {
+                  state: 'deleted',
+                  name: doc.get('discard')
+                    ? undefined
+                    : doc.get('listing.name'),
+                }
+              : { state: 'unavailable' },
+          );
+        }
+      }
+    }
     return {
-      reports: docs.map((doc) => this.map(doc.id, doc.data())),
+      reports: reports.map((report) => ({
+        ...report,
+        listing:
+          report.targetType === 'product'
+            ? listings.get(report.targetId)
+            : undefined,
+      })),
       nextCursor:
         snapshot.docs.length > input.limit ? docs[docs.length - 1].id : null,
       hasMore: snapshot.docs.length > input.limit,
@@ -119,12 +179,7 @@ export class ReportRepository {
         report,
         listing: {
           ...listingDetails(live),
-          state:
-            live.hidden || live.moderationStatus === 'hidden'
-              ? 'hidden'
-              : live.status === 'sold' || live.status === 'unlisted'
-                ? live.status
-                : 'live',
+          state: listingState(live),
           imageCount: live.product_images?.length ?? 0,
         },
       };
@@ -173,6 +228,7 @@ export class ReportRepository {
     adminId: string,
     note?: string,
     retainForAppeal = false,
+    expected?: { updatedAt: string; deleted: boolean },
   ): Promise<Report | null> {
     const ref = this.db.collection('reports').doc(id);
     const closed = isClosed(status);
@@ -180,10 +236,22 @@ export class ReportRepository {
       const doc = await transaction.get(ref);
       if (!doc.exists) return false;
       const data = doc.data()!;
+      const conflict = new ListingSafetyError(
+        409,
+        'REPORT_CHANGED',
+        'Refresh this report before saving.',
+      );
+      if (
+        expected &&
+        this.toDate(data.updatedAt).toISOString() !== expected.updatedAt
+      )
+        throw conflict;
       const updates: Record<string, unknown> = {
         status,
         updatedAt: FieldValue.serverTimestamp(),
-        ...(note ? { adminNote: note } : {}),
+        ...(note !== undefined
+          ? { adminNote: note || FieldValue.delete() }
+          : {}),
       };
       if (closed && (!isClosed(data.status) || data.targetType !== 'product')) {
         updates.resolvedAt = FieldValue.serverTimestamp();
@@ -215,6 +283,8 @@ export class ReportRepository {
           );
         } else if (!isClosed(data.status)) {
           const evidence = (await transaction.get(caseRef)).data();
+          if (expected && !!evidence?.removedAt !== expected.deleted)
+            throw conflict;
           const product = await transaction.get(
             this.db.collection('products').doc(target),
           );

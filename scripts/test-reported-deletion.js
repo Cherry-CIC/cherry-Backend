@@ -192,6 +192,18 @@ async function test() {
   assert.equal((await reports.detail(report.id)).listing.state, 'live');
   await service.deleteProduct(ref.id, 'owner');
   assert.ok((await image.exists())[0]);
+  const page = await reports.list({ limit: 100, targetType: 'product' });
+  assert.equal(
+    page.reports.find((r) => r.id === report.id).listing.state,
+    'deleted',
+  );
+  await assert.rejects(
+    reports.updateStatus(report.id, 'resolved', 'admin', undefined, false, {
+      updatedAt: report.updatedAt.toISOString(),
+      deleted: false,
+    }),
+    { code: 'REPORT_CHANGED' },
+  );
   await reports.updateStatus(
     report.id,
     'resolved',
@@ -234,6 +246,41 @@ async function test() {
     assert.equal(created.reason.code, 'LISTING_NOT_FOUND');
   assert.equal(archived.exists, created.status === 'fulfilled');
   console.log('Passed concurrent report and deletion');
+
+  // Simulate interruption after the private object was saved, before original removal.
+  const retry = db.collection('products').doc();
+  const retryPath = 'products/owner/' + retry.id + '.jpg';
+  const old = bucket.file(retryPath);
+  const archivedPhoto = bucket.file('report-evidence/' + retry.id + '/0');
+  await old.save(Buffer.from('original'), {
+    resumable: false,
+    metadata: { contentType: 'image/jpeg' },
+  });
+  const [metadata] = await old.getMetadata();
+  await archivedPhoto.save(Buffer.from('original'), {
+    resumable: false,
+    metadata: {
+      contentType: 'image/jpeg',
+      metadata: { originalGeneration: String(metadata.generation) },
+    },
+  });
+  await old.save(Buffer.from('replacement'), {
+    resumable: false,
+    metadata: { contentType: 'image/jpeg' },
+  });
+  assert.notEqual((await old.getMetadata())[0].generation, metadata.generation);
+  const pending = db.collection('reported_listing_evidence').doc(retry.id);
+  await pending.set({
+    listing: { userId: 'owner' },
+    imageCount: 1,
+    sources: ['gs://' + bucket.name + '/' + retryPath],
+    mediaDue: new Date(0),
+    removedAt: new Date(),
+  });
+  await jobs.runDue();
+  assert.equal((await old.download())[0].toString(), 'replacement');
+  assert.equal((await pending.get()).get('mediaDue'), undefined);
+  console.log('Passed retry with replacement upload');
 }
 test()
   .catch((error) => {

@@ -421,12 +421,20 @@ router.get('/reports/:reportId/photos/:index', authMiddleware, adminMiddleware, 
  *                 type: string
  *                 maxLength: 2000
  *                 example: Reviewing seller history before action.
+ *               expected:
+ *                 type: object
+ *                 required: [updatedAt, deleted]
+ *                 properties:
+ *                   updatedAt: { type: string, format: date-time }
+ *                   deleted: { type: boolean }
  *               retainForAppeal:
  *                 type: boolean
  *                 description: Keep deleted listing evidence for an appeal until expiry. Requires a note at closure.
  *     responses:
  *       200:
  *         description: Report updated
+ *       409:
+ *         description: Refresh the changed report before saving
  *       400:
  *         description: Invalid report status update
  *       401:

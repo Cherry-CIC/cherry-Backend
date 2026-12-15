@@ -181,6 +181,7 @@ describe('reportController', () => {
       'admin-1',
       'Handled',
       false,
+      undefined,
     );
   });
 });
