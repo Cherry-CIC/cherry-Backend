@@ -179,13 +179,24 @@ export class ProductRepository {
     });
   }
 
+  // Deletion returns only media eligible for cleanup, from the committed snapshot.
+  async changeAvailability(
+    id: string,
+    uid: string,
+    status: 'delete',
+  ): Promise<string[]>;
+  async changeAvailability(
+    id: string,
+    uid: string,
+    status: 'active' | 'unlisted',
+  ): Promise<Product>;
   async changeAvailability(
     id: string,
     uid: string,
     status: 'active' | 'unlisted' | 'delete',
-  ): Promise<Product | null> {
+  ): Promise<Product | string[]> {
     const ref = this.db.collection(this.collectionName).doc(id);
-    const result = await this.db.runTransaction(async (tx): Promise<Product | null> => {
+    const result = await this.db.runTransaction(async (tx): Promise<Product | string[]> => {
       const doc = await tx.get(ref);
       if (!doc.exists)
         throw new ListingSafetyError(
@@ -223,26 +234,40 @@ export class ProductRepository {
           'This listing has no available stock.',
         );
       if (status === 'delete') {
-        const reports = await tx.get(
-          this.db.collection('reports').where('targetId', '==', id),
-        );
         if (
           data.hidden === true ||
           data.moderationStatus === 'hidden' ||
-          data.retentionHold === true ||
-          reports.docs.some(
-            (report) =>
-              report.get('targetType') === 'product' &&
-              !['resolved', 'rejected'].includes(report.get('status')),
-          )
+          data.retentionHold === true
         )
           throw new ListingSafetyError(
             409,
             'LISTING_REVIEW_REQUIRED',
             'This listing needs to be reviewed before it can be deleted.',
           );
+        const reports = await tx.get(
+          this.db.collection('reports').where('targetId', '==', id),
+        );
+        const needsReview = reports.docs.some(
+          (report) =>
+            report.get('targetType') === 'product' &&
+            !['resolved', 'rejected'].includes(report.get('status')),
+        );
+        if (needsReview) {
+          // Keep evidence outside every product query. Never overwrite an earlier case.
+          tx.create(this.db.collection('reported_listing_evidence').doc(id), {
+            listing: Object.fromEntries(
+              [
+                'userId', 'name', 'description', 'product_images', 'price',
+                'categoryId', 'charityId', 'quality', 'size', 'createdAt', 'updatedAt',
+              ]
+                .filter((key) => data[key] !== undefined)
+                .map((key) => [key, data[key]]),
+            ),
+            removedAt: FieldValue.serverTimestamp(),
+          });
+        }
         tx.delete(ref);
-        return null;
+        return needsReview ? [] : data.product_images ?? [];
       }
       if (data.status === status) return this.mapToProduct(id, data);
       const updates = {

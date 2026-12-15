@@ -670,7 +670,7 @@ describe('ProductService pagination', () => {
     const deleteCalls: string[] = [];
     const productRepo = {
       getById: jest.fn().mockResolvedValue(product),
-      changeAvailability: jest.fn().mockResolvedValue(null),
+      changeAvailability: jest.fn().mockResolvedValue(product.product_images),
     };
     const bucket = {
       name: 'cherry.appspot.com',

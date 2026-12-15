@@ -151,6 +151,7 @@ describe('ReportRepository', () => {
     const { repository, transaction, report } = createFixture();
     transaction.get
       .mockResolvedValueOnce({ exists: true, data: () => report })
+      .mockResolvedValueOnce({ exists: false, data: () => ({}) })
       .mockResolvedValueOnce({ exists: false, data: () => ({}) });
 
     await expect(

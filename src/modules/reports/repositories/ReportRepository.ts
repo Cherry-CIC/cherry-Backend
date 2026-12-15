@@ -121,6 +121,7 @@ export class ReportRepository {
         const productRef = await this.requireProduct(
           transaction,
           data.targetId,
+          true,
         );
         transaction.update(productRef, {
           reportRevision: FieldValue.increment(1),
@@ -136,9 +137,14 @@ export class ReportRepository {
   private async requireProduct(
     transaction: FirebaseFirestore.Transaction,
     productId: string,
+    allowEvidence = false,
   ): Promise<FirebaseFirestore.DocumentReference> {
     const ref = this.db.collection('products').doc(productId);
     const product = await transaction.get(ref);
+    if (!product.exists && allowEvidence) {
+      const evidence = this.db.collection('reported_listing_evidence').doc(productId);
+      if ((await transaction.get(evidence)).exists) return evidence;
+    }
     if (!product.exists) {
       throw new ListingSafetyError(
         404,

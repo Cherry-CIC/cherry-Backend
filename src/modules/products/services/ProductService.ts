@@ -391,11 +391,8 @@ export class ProductService {
   }
 
   async deleteProduct(id: string, uid: string): Promise<boolean> {
-    const product = await this.productRepo.getById(id);
-    await this.productRepo.changeAvailability(id, uid, 'delete');
-    if (product) {
-      await this.deleteProductMedia(id, product.product_images, uid);
-    }
+    const images = await this.productRepo.changeAvailability(id, uid, 'delete');
+    if (images.length) await this.deleteProductMedia(id, images, uid);
     return true;
   }
 
