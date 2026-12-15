@@ -110,27 +110,55 @@ export class ShipmentRepository {
     shipmentUpdates: Partial<Shipment>,
     orderUpdates: Partial<Order>,
     sendcloudTime: Date | null,
-  ): Promise<boolean> {
+  ): Promise<boolean | 'restored'> {
     const shipmentRef = firestore.collection(this.collection).doc(shipment.id);
     const orderRef = firestore.collection('orders').doc(shipment.orderId);
     return firestore.runTransaction(async (tx) => {
       const current = await tx.get(shipmentRef);
       const lastEvent = current.get('lastTrackingEventMs') as number | undefined;
-      if (lastEvent != null && (!sendcloudTime || sendcloudTime.getTime() < lastEvent)) {
+      const status = current.get('status');
+      // Untimed pickup events can advance an active shipment without
+      // replacing the last known carrier timestamp.
+      const activePickup = shipmentUpdates.pickupStatus &&
+        status !== 'cancelled' && status !== 'exception';
+      if (lastEvent != null && (sendcloudTime ? sendcloudTime.getTime() < lastEvent : !activePickup)) {
         return false;
       }
+      const eventDate = sendcloudTime ?? new Date();
       const deliveredAtUpdate =
         shipmentUpdates.status === 'delivered' && current.get('deliveredAt') == null
-          ? { deliveredAt: sendcloudTime ?? new Date() }
+          ? { deliveredAt: eventDate }
           : {};
+      const collectedAtUpdate =
+        shipmentUpdates.pickupStatus === 'collected' && current.get('collectedAt') == null
+          ? { collectedAt: eventDate }
+          : {};
+      const newerAfterException = status === 'exception' && sendcloudTime != null &&
+        (lastEvent == null || sendcloudTime.getTime() > lastEvent);
+      // Recheck inside the transaction: a concurrent handler may already
+      // have started the window. Recovery must not start or announce it again.
+      const existingWindow = shipmentUpdates.pickupStatus === 'awaiting_collection' &&
+        current.get('collectionDeadlineAt') != null;
+      if (existingWindow && !newerAfterException) return false;
+
+      const correctsException = newerAfterException && shipmentUpdates.pickupStatus === 'collected';
+      if (
+        current.get('pickupStatus') === 'collected' && !correctsException &&
+        shipmentUpdates.status !== 'exception' && shipmentUpdates.status !== 'cancelled'
+      ) {
+        return false;
+      }
+      const updates = { ...shipmentUpdates };
+      if (existingWindow) delete updates.collectionDeadlineAt;
       tx.update(shipmentRef, {
-        ...Object.fromEntries(Object.entries(shipmentUpdates).filter(([, value]) => value !== undefined)),
+        ...Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined)),
         ...deliveredAtUpdate,
+        ...collectedAtUpdate,
         ...(sendcloudTime && { lastTrackingEventMs: sendcloudTime.getTime() }),
         updatedAt: new Date(),
       });
       tx.update(orderRef, { ...orderUpdates });
-      return true;
+      return existingWindow ? 'restored' : true;
     });
   }
 
@@ -231,6 +259,8 @@ export class ShipmentRepository {
     const createdAt = (this.toDate(data.createdAt) ?? data.createdAt) as Date;
     const updatedAt = (this.toDate(data.updatedAt) ?? data.updatedAt) as Date;
     const deliveredAt = this.toDate(data.deliveredAt);
+    const collectedAt = this.toDate(data.collectedAt);
+    const collectionDeadlineAt = this.toDate(data.collectionDeadlineAt);
 
     return {
       id,
@@ -245,11 +275,14 @@ export class ShipmentRepository {
       trackingUrl: data.trackingUrl,
       carrier: data.carrier,
       status: data.status,
+      ...(data.pickupStatus ? { pickupStatus: data.pickupStatus } : {}),
       labelUrl: data.labelUrl,
       parcel: data.parcel,
       createdAt,
       updatedAt,
       ...(deliveredAt ? { deliveredAt } : {}),
+      ...(collectedAt ? { collectedAt } : {}),
+      ...(collectionDeadlineAt ? { collectionDeadlineAt } : {}),
     };
   }
 }

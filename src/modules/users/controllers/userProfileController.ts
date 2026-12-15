@@ -11,12 +11,7 @@ export const getUserProfile = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  // Authenticated profile responses must never be shared between viewers.
-  res.setHeader('Cache-Control', 'private, no-store');
-  if (!viewerIdFrom(req)) {
-    ResponseHandler.unauthorized(res, 'Authentication required');
-    return;
-  }
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const profile = await new UserProfileService().getUserProfile(
       req.params.userId as string,
@@ -25,6 +20,7 @@ export const getUserProfile = async (
       ResponseHandler.notFound(res, 'This profile is unavailable');
       return;
     }
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     ResponseHandler.data(res, profile);
   } catch {
     // Fixed metadata only: never log UIDs, tokens, documents or raw exceptions.
@@ -42,13 +38,9 @@ export const getUserProducts = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  // Authenticated product responses must never be shared between viewers.
-  res.setHeader('Cache-Control', 'private, no-store');
   const viewerId = viewerIdFrom(req);
-  if (!viewerId) {
-    ResponseHandler.unauthorized(res, 'Authentication required');
-    return;
-  }
+  // Guests and signed-in buyers share this URL, but their block filters differ.
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const page = await new UserProfileService().getUserProducts(
       req.params.userId as string,

@@ -12,6 +12,9 @@ export interface PaymentRecord {
   currency: string;
   productAmount: number | null;
   shippingFee: number | null;
+  shippingNetFee?: number | null;
+  shippingVatAmount?: number | null;
+  shippingVatRate?: number | null;
   securityFee: number | null;
   charityProceeds: number | null;
   stripeFee: number | null;

@@ -15,6 +15,8 @@ import { requireSingleParam } from '../../../shared/utils/requestParam';
 import { DisputeRepository } from '../../../disputes/DisputeRepository';
 import { DisputeSubmissionError } from '../../../disputes/Dispute';
 import { OrderFulfillmentService } from '../services/OrderFulfillmentService';
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import { SendcloudService } from '../../shipping/services/SendcloudService';
 
 const getDeliveryState = (
   order: Order,
@@ -24,6 +26,7 @@ const getDeliveryState = (
   | 'preparing'
   | 'shipped'
   | 'out_for_delivery'
+  | 'awaiting_collection'
   | 'awaiting_confirmation'
   | 'confirmed'
   | 'disputed'
@@ -38,16 +41,20 @@ const getDeliveryState = (
     return 'confirmed';
   }
 
-  if (order.status === 'delivered') {
-    return 'awaiting_confirmation';
-  }
-
   if (order.status === 'cancelled') {
     return 'cancelled';
   }
 
   if (order.status === 'failed' || order.shipmentStatus === 'exception') {
     return 'failed';
+  }
+
+  if (shipment?.pickupStatus === 'awaiting_collection') {
+    return 'awaiting_collection';
+  }
+
+  if (order.status === 'delivered') {
+    return 'awaiting_confirmation';
   }
 
   if (order.shipmentStatus === 'out_for_delivery') {
@@ -74,6 +81,7 @@ const getDeliveryLabel = (
     | 'preparing'
     | 'shipped'
     | 'out_for_delivery'
+    | 'awaiting_collection'
     | 'awaiting_confirmation'
     | 'confirmed'
     | 'disputed'
@@ -90,6 +98,8 @@ const getDeliveryLabel = (
       return 'On the way';
     case 'out_for_delivery':
       return 'Out for delivery';
+    case 'awaiting_collection':
+      return 'Ready to collect';
     case 'awaiting_confirmation':
       return 'Awaiting your confirmation';
     case 'confirmed':
@@ -144,13 +154,18 @@ const parseDisputeReason = (value: unknown): OrderDisputeReason | null => {
 
 const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
   const deliveryState = getDeliveryState(order, shipment);
+  // Older clients start their 48 hours from deliveredAt. Never send the
+  // locker arrival as the buyer's receipt time, even on legacy records.
+  const deliveredAt = shipment?.pickupStatus === 'awaiting_collection'
+    ? null
+    : shipment?.collectedAt ?? shipment?.deliveredAt ?? null;
 
   return {
     ...order,
     paymentState: 'paid' as const,
     deliveryState,
     deliveryLabel: getDeliveryLabel(deliveryState),
-    deliveredAt: shipment?.deliveredAt ?? null,
+    deliveredAt,
     canTrack: Boolean(shipment?.trackingUrl),
     trackingNumber: shipment?.trackingNumber ?? null,
     trackingUrl: shipment?.trackingUrl ?? null,
@@ -162,16 +177,27 @@ const mapOrderForClient = (order: Order, shipment?: Shipment | null) => {
           provider: shipment.provider ?? null,
           carrier: shipment.carrier ?? null,
           status: shipment.status,
+          pickupStatus: shipment.pickupStatus ?? null,
           trackingNumber: shipment.trackingNumber ?? null,
           trackingUrl: shipment.trackingUrl ?? null,
-          labelUrl: shipment.labelUrl ?? null,
+          shippingLabelAvailable: Boolean(shipment.labelUrl),
           pickupPoint: shipment.pickupPoint ?? order.pickupPoint,
-          deliveredAt: shipment.deliveredAt ?? null,
+          collectionDeadlineAt: shipment.collectionDeadlineAt ?? null,
+          collectedAt: shipment.collectedAt ?? null,
+          deliveredAt,
           createdAt: shipment.createdAt,
           updatedAt: shipment.updatedAt,
         }
       : null,
   };
+};
+
+const mapSaleForSeller = (order: Order, shipment?: Shipment | null) => {
+  const mappedOrder = mapOrderForClient(order, shipment);
+  const { email: _buyerEmail, shipping, ...sellerOrder } = mappedOrder;
+  const { telephone: _buyerTelephone, ...sellerShipping } = shipping;
+
+  return { ...sellerOrder, shipping: sellerShipping };
 };
 
 export const createOrder = async (
@@ -257,6 +283,9 @@ export const createOrder = async (
           shippingWeight: verifiedPayment.shippingWeight,
           productAmount: verifiedPayment.productAmount,
           shippingFee: verifiedPayment.shippingFee,
+          shippingNetFee: verifiedPayment.shippingNetFee,
+          shippingVatAmount: verifiedPayment.shippingVatAmount,
+          shippingVatRate: verifiedPayment.shippingVatRate,
           securityFee: verifiedPayment.securityFee,
           totalAmount: verifiedPayment.totalAmount,
           currency: verifiedPayment.currency,
@@ -383,7 +412,7 @@ export const getMyOrders = async (
       orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
     );
     const enrichedOrders = orders.map((order, index) =>
-      mapOrderForClient(order, shipments[index]),
+      mapSaleForSeller(order, shipments[index]),
     );
 
     ResponseHandler.success(
@@ -396,6 +425,159 @@ export const getMyOrders = async (
     ResponseHandler.internalServerError(
       res,
       'Failed to fetch orders',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const getMySales = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const firebaseUid = user?.uid;
+
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(
+        res,
+        'User not authenticated',
+        'Authentication required',
+      );
+      return;
+    }
+
+    const orderRepo = new OrderRepository();
+    const shipmentRepo = new ShipmentRepository();
+    const orders = (await orderRepo.getOrdersBySellerId(firebaseUid)).filter(
+      (order) => order.status !== 'pending_payment' && order.status !== 'expired',
+    );
+    const shipments = await Promise.all(
+      orders.map((order) => shipmentRepo.getShipmentByOrderId(order.id)),
+    );
+    const enrichedOrders = orders.map((order, index) =>
+      mapOrderForClient(order, shipments[index]),
+    );
+
+    ResponseHandler.success(
+      res,
+      { orders: enrichedOrders, count: enrichedOrders.length },
+      'Sales fetched successfully',
+    );
+  } catch (err) {
+    console.error('Error fetching seller sales:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch sales',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const getMySaleById = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const firebaseUid = user?.uid;
+
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(
+        res,
+        'User not authenticated',
+        'Authentication required',
+      );
+      return;
+    }
+
+    const orderId = requireSingleParam(req.params.id);
+    if (!orderId) {
+      ResponseHandler.badRequest(res, 'Order ID is required');
+      return;
+    }
+
+    const orderRepo = new OrderRepository();
+    const shipmentRepo = new ShipmentRepository();
+    const order = await orderRepo.getOrderById(orderId);
+
+    if (!order) {
+      ResponseHandler.notFound(
+        res,
+        'Order not found',
+        `Order with ID ${orderId} does not exist`,
+      );
+      return;
+    }
+
+    if (order.sellerId !== firebaseUid) {
+      ResponseHandler.forbidden(
+        res,
+        'Access denied',
+        'You can only view sales for your own listings',
+      );
+      return;
+    }
+
+    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
+
+    ResponseHandler.success(
+      res,
+      { order: mapSaleForSeller(order, shipment) },
+      'Sale fetched successfully',
+    );
+  } catch (err) {
+    console.error('Error fetching seller sale:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to fetch sale',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+};
+
+export const downloadMySaleLabel = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const firebaseUid = (req as any).user?.uid;
+    if (!firebaseUid) {
+      ResponseHandler.unauthorized(res, 'User not authenticated', 'Authentication required');
+      return;
+    }
+
+    const orderId = requireSingleParam(req.params.id);
+    if (!orderId) {
+      ResponseHandler.badRequest(res, 'Order ID is required');
+      return;
+    }
+
+    const order = await new OrderRepository().getOrderById(orderId);
+    if (!order) {
+      ResponseHandler.notFound(res, 'Order not found');
+      return;
+    }
+    if (order.sellerId !== firebaseUid) {
+      ResponseHandler.forbidden(res, 'Access denied', 'You can only download labels for your own sales');
+      return;
+    }
+
+    const shipment = await new ShipmentRepository().getShipmentByOrderId(order.id);
+    if (!shipment?.labelUrl) {
+      ResponseHandler.notFound(res, 'Shipping QR code is not available yet');
+      return;
+    }
+
+    const pdf = await new SendcloudService().downloadLabelPdf(shipment.labelUrl);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="cherry-${order.id}-shipping-qr.pdf"`);
+    res.status(200).send(pdf);
+  } catch (err) {
+    console.error('Error downloading seller shipping label:', err);
+    ResponseHandler.internalServerError(
+      res,
+      'Failed to download shipping label',
       err instanceof Error ? err.message : 'Unknown error',
     );
   }
@@ -507,7 +689,8 @@ export const confirmOrderReceived = async (
       return;
     }
 
-    if (!canBuyerConfirmReceived(order)) {
+    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
+    if (shipment?.pickupStatus === 'awaiting_collection' || !canBuyerConfirmReceived(order)) {
       ResponseHandler.conflict(
         res,
         'Order cannot be confirmed received',
@@ -529,7 +712,6 @@ export const confirmOrderReceived = async (
       buyerConfirmedReceivedAt,
       status: 'delivered' as const,
     };
-    const shipment = await shipmentRepo.getShipmentByOrderId(order.id);
 
     ResponseHandler.success(
       res,
@@ -611,6 +793,14 @@ export const submitOrderDispute = async (
       buyerDisputeMessage: dispute.message,
       buyerDisputedAt: dispute.createdAt,
     };
+
+    await sendNotificationEventSafely('buyer_dispute_raised', {
+      userId: dispute.sellerId,
+      orderId: order.id,
+      productId: order.productId,
+      productName: order.productName,
+      disputeId: dispute.disputeId,
+    });
 
     ResponseHandler.success(
       res,

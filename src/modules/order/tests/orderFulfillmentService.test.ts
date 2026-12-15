@@ -7,6 +7,10 @@ jest.mock('../../../shared/config/firebaseConfig', () => ({
   firestore: {},
 }));
 
+jest.mock('../../notifications/services/NotificationEventService', () => ({
+  sendNotificationEventSafely: jest.fn().mockResolvedValue(undefined),
+}));
+
 describe('OrderFulfillmentService', () => {
   const order: Order = {
     id: 'order-1',

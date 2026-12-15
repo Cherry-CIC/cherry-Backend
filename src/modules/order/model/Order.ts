@@ -45,6 +45,9 @@ export interface Order {
   email: string;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee?: number;
+  shippingVatAmount?: number;
+  shippingVatRate?: number;
   securityFee: number;
   totalAmount: number;
   // Financial breakdown in pence. Absent on orders created before it was

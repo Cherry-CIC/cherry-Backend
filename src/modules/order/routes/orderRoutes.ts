@@ -2,6 +2,9 @@ import { Router } from 'express';
 import {
   confirmOrderReceived,
   createOrder,
+  downloadMySaleLabel,
+  getMySaleById,
+  getMySales,
   getMyOrderById,
   getMyOrders,
   submitOrderDispute,
@@ -39,19 +42,32 @@ const router = Router();
  *           type: string
  *           enum: [pending, announced, en_route, out_for_delivery, delivered, exception, cancelled]
  *           example: "en_route"
+ *         pickupStatus:
+ *           type: string
+ *           enum: [awaiting_collection, collected, expired, returned]
+ *           nullable: true
  *         trackingNumber:
  *           type: string
  *           nullable: true
  *         trackingUrl:
  *           type: string
  *           nullable: true
- *         labelUrl:
- *           type: string
- *           nullable: true
+ *         shippingLabelAvailable:
+ *           type: boolean
+ *           example: true
  *         pickupPoint:
  *           type: object
  *           nullable: true
+ *         collectionDeadlineAt:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
+ *         collectedAt:
+ *           type: string
+ *           format: date-time
+ *           nullable: true
  *         deliveredAt:
+ *           description: Time of receipt by the buyer. Null while awaiting locker collection.
  *           type: string
  *           format: date-time
  *           nullable: true
@@ -91,12 +107,13 @@ const router = Router();
  *           example: "en_route"
  *         deliveryState:
  *           type: string
- *           enum: [pending, preparing, shipped, out_for_delivery, awaiting_confirmation, confirmed, disputed, delivered, failed, cancelled]
+ *           enum: [pending, preparing, shipped, out_for_delivery, awaiting_collection, awaiting_confirmation, confirmed, disputed, delivered, failed, cancelled]
  *           example: "shipped"
  *         deliveryLabel:
  *           type: string
  *           example: "On the way"
  *         deliveredAt:
+ *           description: Time of receipt by the buyer. Null while awaiting locker collection.
  *           type: string
  *           format: date-time
  *           nullable: true
@@ -183,6 +200,53 @@ const router = Router();
  *         description: Internal server error
  */
 router.get('/my-orders', authMiddleware, getMyOrders);
+
+/**
+ * @swagger
+ * /api/order/my-sales:
+ *   get:
+ *     summary: Get sales for listings owned by the authenticated seller
+ *     tags: [Order]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Sales fetched successfully
+ *       401:
+ *         description: Unauthorized
+ *       500:
+ *         description: Internal server error
+ */
+router.get('/my-sales', authMiddleware, getMySales);
+
+/**
+ * @swagger
+ * /api/order/my-sales/{id}:
+ *   get:
+ *     summary: Get a sale owned by the authenticated seller
+ *     tags: [Order]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Sale fetched successfully
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Forbidden
+ *       404:
+ *         description: Order not found
+ *       500:
+ *         description: Internal server error
+ */
+router.get('/my-sales/:id', authMiddleware, getMySaleById);
+router.get('/my-sales/:id/shipping-label', authMiddleware, downloadMySaleLabel);
 
 /**
  * @swagger

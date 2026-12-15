@@ -2,6 +2,10 @@ import { firestore, admin } from '../../../shared/config/firebaseConfig';
 import { User } from '../model/User';
 import { Timestamp, FieldValue, WriteBatch } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
+import {
+  deletionBarrierId,
+  RECOMMENDED_FEEDS_COLLECTION,
+} from '../../products/repositories/RecommendedFeedRepository';
 
 const DELETED_USER_MARKER = 'deleted_user';
 const DELETED_EMAIL_MARKER = 'deleted@anonymous.invalid';
@@ -302,6 +306,21 @@ export class UserRepository {
       .where('userId', '==', firebaseUid)
       .get();
 
+    const charityLikesSnapshot = await this.db
+      .collection('charity_likes')
+      .where('userId', '==', firebaseUid)
+      .get();
+
+    // Stop in-flight requests from recreating a feed after this query.
+    // The barrier covers the remaining lifetime of already issued ID tokens.
+    const feeds = this.db.collection(RECOMMENDED_FEEDS_COLLECTION);
+    await feeds.doc(deletionBarrierId(firebaseUid)).set({
+      expiresAt: Timestamp.fromMillis(Date.now() + 60 * 60 * 1000),
+    });
+    const recommendedFeedsSnapshot = await feeds
+      .where('userId', '==', firebaseUid)
+      .get();
+
     const orderIds = ordersSnapshot.docs.map((doc) => doc.id);
     const soldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     const unsoldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
@@ -343,10 +362,23 @@ export class UserRepository {
       }
     });
 
+    const likeCharityAdjustments = new Map<string, number>();
+    charityLikesSnapshot.docs.forEach((doc) => {
+      const charityId = doc.data().charityId;
+      if (typeof charityId === 'string' && charityId.length > 0) {
+        likeCharityAdjustments.set(
+          charityId,
+          (likeCharityAdjustments.get(charityId) || 0) + 1,
+        );
+      }
+    });
+
     const deleteDocRefs = [
       ...userProfilesSnapshot.docs.map((doc) => doc.ref),
       ...unsoldProductDocs.map((doc) => doc.ref),
       ...likesSnapshot.docs.map((doc) => doc.ref),
+      ...charityLikesSnapshot.docs.map((doc) => doc.ref),
+      ...recommendedFeedsSnapshot.docs.map((doc) => doc.ref),
     ];
 
     for (const refs of chunk(deleteDocRefs, FIRESTORE_BATCH_LIMIT)) {
@@ -369,6 +401,22 @@ export class UserRepository {
         const currentLikes =
           typeof data.likes === 'number' && data.likes >= 0 ? data.likes : 0;
         transaction.update(productRef, {
+          likes: Math.max(0, currentLikes - decrementBy),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      });
+    }
+
+    for (const [charityId, decrementBy] of likeCharityAdjustments.entries()) {
+      const charityRef = this.db.collection('charities').doc(charityId);
+      await this.db.runTransaction(async (transaction) => {
+        const charityDoc = await transaction.get(charityRef);
+        if (!charityDoc.exists) return;
+
+        const data = charityDoc.data() || {};
+        const currentLikes =
+          typeof data.likes === 'number' && data.likes >= 0 ? data.likes : 0;
+        transaction.update(charityRef, {
           likes: Math.max(0, currentLikes - decrementBy),
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -437,7 +485,7 @@ export class UserRepository {
       anonymisedProducts: soldProductDocs.length,
       anonymisedOrders: ordersSnapshot.size,
       anonymisedShipments: uniqueShipmentDocs.length,
-      deletedLikes: likesSnapshot.size,
+      deletedLikes: likesSnapshot.size + charityLikesSnapshot.size,
     };
   }
 

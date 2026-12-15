@@ -9,7 +9,12 @@ const mockAttachPaymentIntent = jest.fn();
 const mockReleasePendingOrder = jest.fn();
 const mockFinalizePendingOrder = jest.fn();
 const mockMarkPaymentRefunded = jest.fn();
+const mockGetOrderById = jest.fn();
 const mockProcessPaidOrder = jest.fn();
+
+jest.mock('../../notifications/services/NotificationEventService', () => ({
+  sendNotificationEventSafely: jest.fn().mockResolvedValue(undefined),
+}));
 
 jest.mock('../PaymentRepository', () => ({
   PaymentRepository: jest.fn().mockImplementation(() => ({
@@ -64,6 +69,7 @@ jest.mock('../../order/repositories/OrderRepository', () => ({
     releasePendingOrder: mockReleasePendingOrder,
     finalizePendingOrder: mockFinalizePendingOrder,
     markPaymentRefunded: mockMarkPaymentRefunded,
+    getOrderById: mockGetOrderById,
   })),
   PendingOrderUnavailableError: class PendingOrderUnavailableError extends Error {
     constructor(public readonly reason: string) {

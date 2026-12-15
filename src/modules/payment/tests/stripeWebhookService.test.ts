@@ -95,6 +95,9 @@ describe('StripeWebhookService', () => {
       currency: 'gbp',
       productAmount: 2500,
       shippingFee: 399,
+      shippingNetFee: 399,
+      shippingVatAmount: 0,
+      shippingVatRate: 0,
       securityFee: 250,
       charityProceeds: 2500,
       stripeFee: 95,
@@ -104,6 +107,32 @@ describe('StripeWebhookService', () => {
       paidAt: new Date(1_790_999_990 * 1000),
       lastStripeEventId: 'evt_1',
     });
+  });
+
+  it('preserves non-zero shipping VAT metadata in the payment record', async () => {
+    const outcome = await service.handleEvent(
+      succeededEvent({
+        metadata: {
+          ...checkoutMetadata,
+          shippingFee: '299',
+          shippingNetFee: '249',
+          shippingVatAmount: '50',
+          shippingVatRate: '0.2',
+          totalAmount: '3049',
+        },
+        amount: 3049,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: 'paid' });
+    expect(recordPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shippingFee: 299,
+        shippingNetFee: 249,
+        shippingVatAmount: 50,
+        shippingVatRate: 0.2,
+      }),
+    );
   });
 
   it('flags a payment whose amount differs from checkout pricing', async () => {

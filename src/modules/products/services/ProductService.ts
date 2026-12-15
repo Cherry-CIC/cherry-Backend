@@ -158,8 +158,11 @@ export class ProductService {
     };
   }
 
-  async getProductById(id: string): Promise<Product | null> {
-    return this.productRepo.getById(id);
+  async getProductById(
+    id: string,
+    publicOnly = false,
+  ): Promise<Product | null> {
+    return this.productRepo.getById(id, publicOnly);
   }
 
   async getVisibleProductById(id: string): Promise<Product | null> {
@@ -269,6 +272,15 @@ export class ProductService {
     };
   }
 
+  async getPublicProductWithDetails(
+    id: string,
+  ): Promise<ProductWithDetails | null> {
+    const product = await this.productRepo.getById(id, true);
+    if (!product) return null;
+    const [details] = await this.enrichProductsWithDetails([product]);
+    return details;
+  }
+
   async getAllProductsWithDetails(): Promise<ProductWithDetails[]> {
     const products = await this.productRepo.getAll();
     return this.enrichProductsWithDetails(products);
@@ -280,7 +292,7 @@ export class ProductService {
   ): Promise<PaginatedResult<ProductWithDetails>> {
     const paginated = await this.getProductPage(
       query,
-      { availableOnly: true },
+      { availableOnly: true, publicOnly: viewerId === undefined },
       viewerId,
     );
     const items = await this.enrichProductsWithDetails(paginated.items);
@@ -289,6 +301,48 @@ export class ProductService {
       ...paginated,
       items,
     };
+  }
+
+  // Bound the scan even when most listings are unavailable. Each page
+  // examines up to 50 products, plus the repository's one lookahead.
+  async getNewestAvailableProducts(
+    max: number,
+    viewerId: string,
+  ): Promise<Product[]> {
+    if (!this.charityBlockRepo) {
+      throw new Error('Charity block repository not configured');
+    }
+    const blockedCharityIds =
+      await this.charityBlockRepo.getBlockedCharityIds(viewerId);
+
+    const filterOptions = { availableOnly: true, blockedCharityIds };
+    const products: Product[] = [];
+    let cursor: ProductQueryCursor | undefined;
+    for (let i = 0; i < MAX_PRODUCT_SCAN_PAGES && products.length < max; i++) {
+      const page = await this.productRepo.getPageByFilters(
+        {},
+        MAX_PRODUCT_PAGE_SIZE,
+        cursor,
+        true, // Apply publication rules before legacy stock normalisation.
+      );
+      products.push(...this.applyProductFilters(page.items, {}, filterOptions));
+      if (!page.items.length || !page.hasMore) {
+        break;
+      }
+
+      // Same position getProductPage would use: the stored Timestamp when
+      // there is one (it keeps the full precision), else the product's date.
+      const lastRead = page.items[page.items.length - 1];
+      const stored = page.cursors?.find(
+        (position) => position.id === lastRead.id,
+      )?.createdAt;
+      const createdAt = this.requireProductCreatedAt(lastRead);
+      cursor = {
+        createdAt: stored instanceof Timestamp ? stored : createdAt,
+        id: lastRead.id as string,
+      };
+    }
+    return products.slice(0, max);
   }
 
   async getProductsByCategory(categoryId: string): Promise<Product[]> {
@@ -351,14 +405,19 @@ export class ProductService {
     uid: string,
   ): Promise<void> {
     const configuredBucket = this.mediaBucket;
-    const paths = [...new Set(
-      imageUrls
-        .map((url) => this.storagePathForOwnedMedia(url, uid, configuredBucket?.name))
-        .filter((path): path is string => path !== null),
-    )];
+    const paths = [
+      ...new Set(
+        imageUrls
+          .map((url) =>
+            this.storagePathForOwnedMedia(url, uid, configuredBucket?.name),
+          )
+          .filter((path): path is string => path !== null),
+      ),
+    ];
     if (paths.length === 0) return;
 
-    const bucket = configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
+    const bucket =
+      configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
 
     const results = await Promise.allSettled(
       paths.map((path) => bucket.file(path).delete()),
@@ -480,7 +539,7 @@ export class ProductService {
     }
   }
 
-  private async enrichProductsWithDetails(
+  async enrichProductsWithDetails(
     products: Product[],
   ): Promise<ProductWithDetails[]> {
     const categoryCache = new Map<string, Promise<Category | null>>();
@@ -587,11 +646,9 @@ export class ProductService {
     let scannedProducts = 0;
 
     do {
-      const page = await this.productRepo.getPageByFilters(
-        normalizedQuery,
-        limit,
-        pageCursor,
-      );
+      const page = options.publicOnly
+        ? await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor, true)
+        : await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor);
       scannedPages += 1;
       scannedProducts += page.items.length;
 
@@ -613,7 +670,9 @@ export class ProductService {
       if (items.length >= limit) {
         const lastItem = items[items.length - 1];
         const moreAvailable = page.hasMore || hasUnconsumedMatch;
-        const lastCursor = page.cursors?.find((cursor) => cursor.id === lastItem.id);
+        const lastCursor = page.cursors?.find(
+          (cursor) => cursor.id === lastItem.id,
+        );
         return {
           items,
           limit,
@@ -697,14 +756,16 @@ export class ProductService {
         return false;
       }
 
-      if (!options.includeModerationHidden && this.isModerationHidden(product)) {
+      if (
+        !options.includeModerationHidden &&
+        this.isModerationHidden(product)
+      ) {
         return false;
       }
 
       if (
         options.blockedCharityIds?.size &&
-        typeof product.charityId === 'string' &&
-        options.blockedCharityIds.has(product.charityId.trim())
+        this.isFromBlockedCharity(product, options.blockedCharityIds)
       ) {
         return false;
       }
@@ -747,11 +808,23 @@ export class ProductService {
     });
   }
 
-  private isAvailableForPurchase(product: Product): boolean {
+  isAvailableForPurchase(product: Product): boolean {
     return product.status === 'active' && this.hasStock(product);
   }
 
-  private isModerationHidden(product: Product): boolean {
+  // Shared with the recommended feed, so both hide blocked charities the
+  // same way.
+  isFromBlockedCharity(
+    product: Product,
+    blockedCharityIds: Set<string>,
+  ): boolean {
+    return (
+      typeof product.charityId === 'string' &&
+      blockedCharityIds.has(product.charityId.trim())
+    );
+  }
+
+  isModerationHidden(product: Product): boolean {
     const raw = product as unknown as Record<string, unknown>;
     return (
       product.hidden === true ||
@@ -794,10 +867,12 @@ export class ProductService {
     return Buffer.from(
       JSON.stringify({
         createdAt: this.requireProductCreatedAt(product).toISOString(),
-        ...(timestamp instanceof Timestamp ? {
-          createdAtSeconds: timestamp.seconds,
-          createdAtNanoseconds: timestamp.nanoseconds,
-        } : {}),
+        ...(timestamp instanceof Timestamp
+          ? {
+              createdAtSeconds: timestamp.seconds,
+              createdAtNanoseconds: timestamp.nanoseconds,
+            }
+          : {}),
         id: product.id,
         signature: this.buildQuerySignature(query, viewerId),
       }),
@@ -995,6 +1070,7 @@ export interface ProductListQuery extends ProductListFilters {
 
 interface ProductPageOptions {
   availableOnly?: boolean;
+  publicOnly?: boolean;
   includeModerationHidden?: boolean;
   blockedCharityIds?: Set<string>;
 }

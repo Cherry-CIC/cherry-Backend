@@ -45,6 +45,9 @@ export type CreatePendingOrderInput = Pick<
   | 'email'
   | 'productAmount'
   | 'shippingFee'
+  | 'shippingNetFee'
+  | 'shippingVatAmount'
+  | 'shippingVatRate'
   | 'securityFee'
   | 'totalAmount'
   | 'currency'
@@ -73,6 +76,9 @@ export interface VerifiedOrderPayment {
   shippingWeight: number;
   productAmount: number;
   shippingFee: number;
+  shippingNetFee?: number;
+  shippingVatAmount?: number;
+  shippingVatRate?: number;
   securityFee: number;
   totalAmount: number;
   currency: 'GBP';
@@ -453,12 +459,21 @@ export class OrderRepository {
     order: Record<string, any>,
     payment: VerifiedOrderPayment,
   ): boolean {
+    const orderShippingNetFee = order.shippingNetFee ?? order.shippingFee;
+    const orderShippingVatAmount = order.shippingVatAmount ?? 0;
+    const orderShippingVatRate = order.shippingVatRate ?? 0;
+    const paymentShippingNetFee = payment.shippingNetFee ?? payment.shippingFee;
+    const paymentShippingVatAmount = payment.shippingVatAmount ?? 0;
+    const paymentShippingVatRate = payment.shippingVatRate ?? 0;
     return (
       order.sellerId === payment.sellerId &&
       order.charityId === payment.charityId &&
       order.productId === payment.productId &&
       order.productAmount === payment.productAmount &&
       order.shippingFee === payment.shippingFee &&
+      orderShippingNetFee === paymentShippingNetFee &&
+      orderShippingVatAmount === paymentShippingVatAmount &&
+      orderShippingVatRate === paymentShippingVatRate &&
       order.securityFee === payment.securityFee &&
       order.totalAmount === payment.totalAmount &&
       order.currency === payment.currency &&
@@ -610,6 +625,66 @@ export class OrderRepository {
     const snapshot = await firestore
       .collection('orders')
       .where('userId', '==', userId)
+      .get();
+
+    const orders = snapshot.docs.map((doc) =>
+      this.mapToOrder(doc.id, doc.data()),
+    );
+
+    return orders.sort((a, b) => {
+      const aTime = new Date(a.createdAt).getTime();
+      const bTime = new Date(b.createdAt).getTime();
+      return bTime - aTime;
+    });
+  }
+
+  private paidOrders(userId: string) {
+    return firestore
+      .collection('orders')
+      .where('userId', '==', userId)
+      .where('paymentStatus', '==', 'succeeded');
+  }
+
+  // Purchases have equal weight. Sample in Firestore document ID order
+  // so the feed needs no date index and includes legacy undated orders.
+  async getPurchasedProductIds(
+    userId: string,
+  ): Promise<{ ids: string[]; hasMore: boolean }> {
+    const max = 50;
+    const snapshot = await this.paidOrders(userId)
+      .select('productId')
+      .limit(max + 1)
+      .get();
+
+    const productIds = snapshot.docs
+      .slice(0, max)
+      .map((doc) => doc.get('productId'))
+      .filter(
+        (productId): productId is string =>
+          typeof productId === 'string' &&
+          !!productId &&
+          !productId.includes('/'),
+      );
+    return { ids: [...new Set(productIds)], hasMore: snapshot.size > max };
+  }
+
+  // For longer histories, check only the listings about to be shown.
+  async hasPurchasedProduct(
+    userId: string,
+    productId: string,
+  ): Promise<boolean> {
+    const snapshot = await this.paidOrders(userId)
+      .where('productId', '==', productId)
+      .select()
+      .limit(1)
+      .get();
+    return !snapshot.empty;
+  }
+
+  async getOrdersBySellerId(sellerId: string): Promise<Order[]> {
+    const snapshot = await firestore
+      .collection('orders')
+      .where('sellerId', '==', sellerId)
       .get();
 
     const orders = snapshot.docs.map((doc) =>

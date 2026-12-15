@@ -4,6 +4,7 @@ const mockFinalizePendingOrder = jest.fn();
 const mockUpdateOrder = jest.fn();
 const mockCreateBuyerDispute = jest.fn();
 const mockGetOrdersByUserId = jest.fn();
+const mockGetOrdersBySellerId = jest.fn();
 const mockGetOrderById = jest.fn();
 const mockGetShipmentByOrderId = jest.fn();
 const mockSendSellerLabelEmail = jest.fn();
@@ -22,6 +23,7 @@ jest.mock('../repositories/OrderRepository', () => ({
     finalizePendingOrder: mockFinalizePendingOrder,
     updateOrder: mockUpdateOrder,
     getOrdersByUserId: mockGetOrdersByUserId,
+    getOrdersBySellerId: mockGetOrdersBySellerId,
     getOrderById: mockGetOrderById,
   })),
   FulfillmentJobBusyError: class FulfillmentJobBusyError extends Error {},
@@ -75,9 +77,15 @@ jest.mock('../../notifications/services/NotificationService', () => ({
   })),
 }));
 
+jest.mock('../../notifications/services/NotificationEventService', () => ({
+  sendNotificationEventSafely: jest.fn().mockResolvedValue(undefined),
+}));
+
 import {
   confirmOrderReceived,
   createOrder,
+  getMySaleById,
+  getMySales,
   getMyOrderById,
   getMyOrders,
   submitOrderDispute,
@@ -558,6 +566,281 @@ describe('orderController order retrieval', () => {
 
     expect(res.status).toHaveBeenCalledWith(403);
   });
+
+  it.each(['en_route', 'delivered'])('keeps the locker deadline while awaiting collection with status %s', async (status) => {
+    const deadline = new Date('2026-07-17T12:00:00.000Z');
+    mockGetOrdersByUserId.mockResolvedValue([
+      {
+        id: 'order-pickup-1',
+        userId: 'user-1',
+        email: 'user@example.com',
+        productAmount: 2000,
+        shippingFee: 399,
+        securityFee: 200,
+        totalAmount: 2599,
+        currency: 'GBP',
+        productId: 'product-1',
+        productName: 'Winter Coat',
+        deliveryType: 'pickup_point',
+        shippingOptionId: '12345',
+        shippingOptionName: 'InPost locker',
+        shippingCarrier: 'inpost_gb',
+        shippingWeight: 2000,
+        shipping: {
+          name: 'Jane Doe',
+          telephone: '+447700900000',
+          address: {
+            line1: '10 High Street',
+            city: 'London',
+            postal_code: 'SW1A 1AA',
+            country: 'GB',
+          },
+        },
+        pickupPoint: {
+          id: '999',
+          name: 'Locker A',
+          addressLine1: '10 High Street',
+          city: 'London',
+          postalCode: 'SW1A 1AA',
+          country: 'GB',
+          carrier: 'inpost_gb',
+        },
+        paymentIntentId: 'pi_123',
+        paymentStatus: 'succeeded',
+        status: status === 'delivered' ? 'delivered' : 'shipped',
+        shipmentStatus: status,
+        shipmentId: 'shipment-pickup-1',
+        createdAt: new Date('2026-07-14T10:00:00.000Z'),
+      },
+    ]);
+    mockGetShipmentByOrderId.mockResolvedValue({
+      id: 'shipment-pickup-1',
+      orderId: 'order-pickup-1',
+      provider: 'sendcloud',
+      carrier: 'inpost_gb',
+      status,
+      pickupStatus: 'awaiting_collection',
+      deliveredAt: status === 'delivered' ? new Date('2026-07-14T12:00:00Z') : undefined,
+      collectionDeadlineAt: deadline,
+      trackingNumber: 'TRACK123',
+      trackingUrl: 'https://track.example/123',
+      labelUrl: null,
+      pickupPoint: {
+        id: '999',
+        name: 'Locker A',
+        addressLine1: '10 High Street',
+        city: 'London',
+        postalCode: 'SW1A 1AA',
+        country: 'GB',
+      },
+      createdAt: new Date('2026-07-14T10:05:00.000Z'),
+      updatedAt: new Date('2026-07-14T12:00:00.000Z'),
+    });
+
+    const req: any = { user: { uid: 'user-1' } };
+    const res = createResponse();
+
+    await getMyOrders(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: {
+          orders: [
+            expect.objectContaining({
+              id: 'order-pickup-1',
+              deliveryState: 'awaiting_collection',
+              deliveryLabel: 'Ready to collect',
+              deliveredAt: null,
+              shipment: expect.objectContaining({
+                id: 'shipment-pickup-1',
+                status,
+                pickupStatus: 'awaiting_collection',
+                collectionDeadlineAt: deadline,
+                collectedAt: null,
+                deliveredAt: null,
+              }),
+            }),
+          ],
+          count: 1,
+        },
+      }),
+    );
+  });
+
+  it('transitions from awaiting_collection to awaiting_confirmation once collected', async () => {
+    const deadline = new Date('2026-07-17T12:00:00.000Z');
+    const collectedAt = new Date('2026-07-15T09:15:00.000Z');
+    mockGetOrderById.mockResolvedValue({
+      id: 'order-pickup-1',
+      userId: 'user-1',
+      email: 'user@example.com',
+      productAmount: 2000,
+      shippingFee: 399,
+      securityFee: 200,
+      totalAmount: 2599,
+      currency: 'GBP',
+      productId: 'product-1',
+      productName: 'Winter Coat',
+      deliveryType: 'pickup_point',
+      shippingOptionId: '12345',
+      shippingOptionName: 'InPost locker',
+      shippingCarrier: 'inpost_gb',
+      shippingWeight: 2000,
+      shipping: {
+        name: 'Jane Doe',
+        telephone: '+447700900000',
+        address: {
+          line1: '10 High Street',
+          city: 'London',
+          postal_code: 'SW1A 1AA',
+          country: 'GB',
+        },
+      },
+      pickupPoint: {
+        id: '999',
+        name: 'Locker A',
+        addressLine1: '10 High Street',
+        city: 'London',
+        postalCode: 'SW1A 1AA',
+        country: 'GB',
+      },
+      paymentIntentId: 'pi_123',
+      paymentStatus: 'succeeded',
+      status: 'delivered',
+      shipmentStatus: 'delivered',
+      shipmentId: 'shipment-pickup-1',
+      createdAt: new Date('2026-07-14T10:00:00.000Z'),
+    });
+    mockGetShipmentByOrderId.mockResolvedValue({
+      id: 'shipment-pickup-1',
+      orderId: 'order-pickup-1',
+      provider: 'sendcloud',
+      carrier: 'inpost_gb',
+      status: 'delivered',
+      pickupStatus: 'collected',
+      collectionDeadlineAt: deadline,
+      collectedAt,
+      deliveredAt: new Date('2026-07-14T12:00:00Z'), // earlier locker arrival
+      trackingNumber: 'TRACK123',
+      trackingUrl: 'https://track.example/123',
+      labelUrl: null,
+      createdAt: new Date('2026-07-14T10:05:00.000Z'),
+      updatedAt: collectedAt,
+    });
+
+    const req: any = { user: { uid: 'user-1' }, params: { id: 'order-pickup-1' } };
+    const res = createResponse();
+
+    await getMyOrderById(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: {
+          order: expect.objectContaining({
+            id: 'order-pickup-1',
+            deliveryState: 'awaiting_confirmation',
+            deliveryLabel: 'Awaiting your confirmation',
+            deliveredAt: collectedAt,
+            shipment: expect.objectContaining({
+              pickupStatus: 'collected',
+              collectionDeadlineAt: deadline,
+              collectedAt,
+              deliveredAt: collectedAt,
+            }),
+          }),
+        },
+      }),
+    );
+  });
+
+  it('returns seller-owned sales with shipment details', async () => {
+    mockGetOrdersBySellerId.mockResolvedValue([
+      {
+        id: 'sale-1',
+        userId: 'buyer-1',
+        sellerId: 'seller-1',
+        productName: 'Winter Coat',
+        totalAmount: 2599,
+        shipping: {
+          address: {
+            line1: '10 High Street',
+            city: 'London',
+            postal_code: 'SW1A 1AA',
+            country: 'GB',
+          },
+        },
+        status: 'shipped',
+        shipmentStatus: 'en_route',
+        createdAt: new Date('2026-07-14T10:00:00.000Z'),
+      },
+    ]);
+    mockGetShipmentByOrderId.mockResolvedValue({
+      id: 'shipment-1',
+      status: 'en_route',
+      trackingNumber: 'TRACK123',
+      trackingUrl: 'https://track.example/123',
+      labelUrl: 'https://labels.example/1.pdf',
+      carrier: 'inpost_gb',
+    });
+
+    const req: any = { user: { uid: 'seller-1' } };
+    const res = createResponse();
+
+    await getMySales(req, res);
+
+    expect(mockGetOrdersBySellerId).toHaveBeenCalledWith('seller-1');
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: {
+          count: 1,
+          orders: [
+            expect.objectContaining({
+              id: 'sale-1',
+              shipment: expect.objectContaining({
+                shippingLabelAvailable: true,
+              }),
+            }),
+          ],
+        },
+      }),
+    );
+  });
+
+  it('only allows the seller to view a sale detail', async () => {
+    mockGetOrderById.mockResolvedValue({
+      id: 'sale-1',
+      sellerId: 'seller-1',
+      userId: 'buyer-1',
+      shipping: {
+        address: {
+          line1: '10 High Street',
+          city: 'London',
+          postal_code: 'SW1A 1AA',
+          country: 'GB',
+        },
+      },
+      status: 'paid',
+      shipmentStatus: 'pending',
+      createdAt: new Date('2026-07-14T10:00:00.000Z'),
+    });
+
+    const req: any = {
+      user: { uid: 'different-seller' },
+      params: { id: 'sale-1' },
+    };
+    const res = createResponse();
+
+    await getMySaleById(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockGetShipmentByOrderId).not.toHaveBeenCalled();
+  });
 });
 
 describe('orderController.confirmOrderReceived', () => {
@@ -656,6 +939,17 @@ describe('orderController.confirmOrderReceived', () => {
         },
       }),
     );
+  });
+
+  it('rejects confirmation while a delivered parcel is still in the locker', async () => {
+    mockGetOrderById.mockResolvedValue({ ...shippedOrder, status: 'delivered', shipmentStatus: 'delivered' });
+    mockGetShipmentByOrderId.mockResolvedValue({ pickupStatus: 'awaiting_collection' });
+    const res = createResponse();
+
+    await confirmOrderReceived({ user: { uid: 'user-1' }, params: { id: 'order-1' } } as any, res);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(mockUpdateOrder).not.toHaveBeenCalled();
   });
 
   it('forbids confirming another user’s order', async () => {

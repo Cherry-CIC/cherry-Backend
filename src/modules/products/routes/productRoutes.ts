@@ -5,6 +5,9 @@ import {
   getProductById,
   getProductWithDetails,
   getAllProductsWithDetails,
+  getRecommendedProducts,
+  getPublicProductsWithDetails,
+  getPublicProductWithDetails,
   getMyLikedProducts,
   getMyProducts,
   updateProduct,
@@ -320,6 +323,188 @@ router.get(
   authMiddleware,
   validateRequest(productListQuerySchema, 'query'),
   getAllProductsWithDetails,
+);
+
+/**
+ * @swagger
+ * /api/products/recommended:
+ *   get:
+ *     summary: Get the logged-in user's recommended feed
+ *     description: |
+ *       Ranks up to 200 available products from the newest 500 listings using
+ *       the latest 100 likes and a sample of up to 50 paid orders. Purchases
+ *       count three times as much as likes. Excludes the user's own, liked or
+ *       purchased items and blocked sellers and charities. Every fifth slot
+ *       adds variety where possible. New users see the newest items first.
+ *       The order is worked out on the first page and stays the same until a
+ *       request without a cursor. Only limit and cursor are used. The saved
+ *       order can be used for an hour from the first page. After that, a
+ *       later page answers 410, and the app should load the first page again.
+ *     tags: [Products]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 50
+ *           default: 20
+ *       - in: query
+ *         name: cursor
+ *         description: The nextCursor from the previous page. Leave it out to start again.
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Recommended products, in the same shape as /api/products/with-details
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                   example: "Recommended products fetched successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     products:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         allOf:
+ *                           - $ref: '#/components/schemas/Product'
+ *                           - type: object
+ *                             properties:
+ *                               category:
+ *                                 $ref: '#/components/schemas/Category'
+ *                               charity:
+ *                                 $ref: '#/components/schemas/Charity'
+ *                               postageSizeDetails:
+ *                                 $ref: '#/components/schemas/PostageSize'
+ *                 meta:
+ *                   type: object
+ *                   properties:
+ *                     limit:
+ *                       type: integer
+ *                     nextCursor:
+ *                       type: string
+ *                       nullable: true
+ *                     hasMore:
+ *                       type: boolean
+ *       400:
+ *         description: Invalid cursor or query
+ *       401:
+ *         description: Missing or invalid login token, or account deletion in progress
+ *       410:
+ *         description: Feed expired. Load the first page again, without a cursor
+ *       500:
+ *         description: Server error
+ */
+router.get(
+  '/recommended',
+  authMiddleware,
+  validateRequest(productListQuerySchema, 'query'),
+  getRecommendedProducts,
+);
+
+router.get(
+  '/public',
+  validateRequest(productListQuerySchema, 'query'),
+  getPublicProductsWithDetails,
+);
+
+/**
+ * @swagger
+ * /api/products/public:
+ *   get:
+ *     security: []
+ *     summary: Get public products with details
+ *     description: Returns active, available products with populated category, charity, and postage details. Authentication is not required.
+ *     tags: [Products]
+ *     parameters:
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 50
+ *           default: 20
+ *       - in: query
+ *         name: cursor
+ *         schema:
+ *           type: string
+ *         description: Cursor returned by the previous response.
+ *       - in: query
+ *         name: search
+ *         schema:
+ *           type: string
+ *         description: Case-insensitive product search.
+ *       - in: query
+ *         name: categoryId
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: charityId
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: size
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: quality
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: minPrice
+ *         schema:
+ *           type: number
+ *       - in: query
+ *         name: maxPrice
+ *         schema:
+ *           type: number
+ *     responses:
+ *       200:
+ *         description: Paginated public products with details.
+ *       400:
+ *         description: Invalid query or cursor.
+ *       500:
+ *         description: Server error.
+ */
+
+/**
+ * @swagger
+ * /api/products/public/{id}/with-details:
+ *   get:
+ *     security: []
+ *     summary: Get a public product with details
+ *     description: Returns an available product with populated category, charity, and postage details. Authentication is not required.
+ *     tags: [Products]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Product ID.
+ *     responses:
+ *       200:
+ *         description: Public product with details.
+ *       404:
+ *         description: Product not found or not available.
+ *       500:
+ *         description: Server error.
+ */
+router.get(
+  '/public/:id/with-details',
+  validateProductId,
+  getPublicProductWithDetails,
 );
 
 router.get(

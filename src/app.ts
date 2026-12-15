@@ -59,6 +59,7 @@ import notificationRoutes from './modules/notifications/routes/notificationRoute
 import reportRoutes from './modules/reports/routes/reportRoutes';
 import blockRoutes from './modules/blocks/routes/blockRoutes';
 import impactRoutes from './modules/impact/routes/impactRoutes';
+import scheduledJobRoutes from './modules/jobs/routes/scheduledJobRoutes';
 
 app.use('/api/products', productRoutes);
 app.use('/api/categories', categoryRoutes);
@@ -74,6 +75,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/blocks', blockRoutes);
 app.use('/api/impact', impactRoutes);
+app.use('/api/internal/scheduled-jobs', scheduledJobRoutes);
 
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpecs));
 
