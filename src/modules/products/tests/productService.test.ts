@@ -602,6 +602,8 @@ describe('ProductService pagination', () => {
     existing.product_images = [
       'https://firebasestorage.googleapis.com/v0/b/cherry.appspot.com/o/products%2Fuser-1%2Fkeep.jpg?alt=media',
       'https://firebasestorage.googleapis.com/v0/b/cherry.appspot.com/o/products%2Fuser-1%2Fremove.jpg?alt=media',
+      'gs://cherry.appspot.com/products/user-1/keep.jpg',
+      'gs://cherry.appspot.com/products/user-1/remove%20literal.jpg',
       'https://example.com/external.jpg',
     ];
     const updated = { ...existing, product_images: [existing.product_images[0]] };
@@ -636,7 +638,10 @@ describe('ProductService pagination', () => {
       { product_images: [existing.product_images[0]] },
       'user-1',
     );
-    expect(deleteCalls).toEqual(['products/user-1/remove.jpg']);
+    expect(deleteCalls).toEqual([
+      'products/user-1/remove.jpg',
+      'products/user-1/remove%20literal.jpg',
+    ]);
   });
 
   it.each(['active', 'unlisted'] as const)(

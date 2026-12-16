@@ -8,15 +8,15 @@ One Firestore transaction removes the product, closes its open and reviewing pro
 
 - A seller closure records the product ID, report type, dates, resolved status, fixed reason “Removed by seller” and resolution `removed_by_seller`. It discards the original reason, messages, identities and notes. No listing snapshot or photo copy is created.
 - Admin report list and detail return listing state `deleted` for this outcome. Detail includes `removedAt`. Photos return 404. Status and note changes return 409, even from a stale tab. A missing product without that outcome is `unavailable`.
-- Existing listings still support authenticated admin photo review. Send `expected.updatedAt` from the last report read when saving. Refresh on conflict.
-- Manual product report closure removes the reporter ID and message unless held. Reopening requires an existing product and cancels expiry. Editing a closed report does not extend its deadline.
+- Admin photo review accepts unencoded images up to 10 MiB. Encoded images appear as unavailable. Send `expected.updatedAt` from the last report read when saving. Refresh on conflict.
+- Manual product report closure removes the reporter ID and message unless held. Reopening requires an existing product and cancels expiry. Changing the decision updates the deciding admin and time. Note-only edits preserve both. Neither extends the original deadline.
 - Product reports closed by this API are due for deletion after three calendar months in UTC, clamped to the final day of the month. The runner checks the report and listing for holds again and defers held records for a day. Historical closed reports are not migrated.
 
 ## Operations
 
 The authenticated `POST /api/internal/scheduled-jobs/run` runs general jobs, up to 20 listing clean-ups and up to 100 report expiries independently. A failed pass returns HTTP 500. Check `failedPasses` for `general`, `listingCleanup` or `reportExpiry`. The `data` field still contains the general job counts unless that pass failed, when it is null. Individual clean-up retries can still occur on a successful run. Monitor deferred tasks and the oldest due record.
 
-New listings and edits must use photos in the configured bucket under `products/{uid}/`. Nested folders are supported. Admin review and clean-up use the same path checks. Before release, check legacy photo references for unsupported paths or buckets. Never delete another seller's files.
+New listings and edits must use photos in the configured bucket under `products/{uid}/`. Nested folders are supported. Stored HTTP links are normalised before checking ownership. New links with dot segments are refused. A percent sign in a gs object name is literal. Admin review and clean-up use the same path checks. Before release, check legacy photo references for unsupported paths or buckets. Never delete another seller's files.
 
 `listing_cleanup/{productId}` holds a due time and distinct owned object paths. Each pass removes up to 450 likes per task. A batch with photos reads the image fields of all remaining products once to detect sharing across URLs and sellers. This costs one read per listing. Reassess as the catalogue grows. The API blocks new references to pending photos. The worker checks file creation time and generation to protect replacements.
 
@@ -32,7 +32,7 @@ Failed tasks and full likes batches are due again after five minutes. Once likes
 
 ## Local verification
 
-Run the configured Jest suite and start Firestore and Storage emulators bound to loopback with client access denied. The script uses an isolated demo project. Substitute the local ports as needed. Two deferrals in the log are intentional fault injections.
+Run the configured Jest suite and start Firestore and Storage emulators bound to loopback with client access denied. The script uses an isolated demo project. Substitute the local ports as needed. Two deferrals in the log are intentional fault injections. Repeat with `--development` to exercise the service-account configuration using a disposable local key.
 
 ```sh
 FIRESTORE_EMULATOR_HOST=127.0.0.1:18349 FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:19349 node scripts/test-reported-deletion.js

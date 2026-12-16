@@ -37,7 +37,6 @@ describe('listing media ownership', () => {
     'gs://cherry/products/seller-1/sub//photo.jpg',
     'gs://cherry/products/seller-1/sub/',
     'gs://cherry/products/seller-1/sub/../photo.jpg',
-    'https://storage.googleapis.com/cherry/products/seller-1/sub/%2e/photo.jpg',
     'https://firebasestorage.googleapis.com/v0/b/cherry/o/products%2Fseller-1%2Fsub%2F..%2Fphoto.jpg',
   ])('refuses unsafe or unowned nested photos: %s', (url) => {
     expect(() => assertOwnedProductImages([url], 'seller-1', 'cherry')).toThrow(
@@ -45,6 +44,46 @@ describe('listing media ownership', () => {
     );
     expect(photoPath(url, 'seller-1', 'cherry')).toBeNull();
   });
+
+  it.each(['./', '%2e/', 'old/../'])(
+    'recognises legacy HTTPS segment %s only on stored references',
+    (segment) => {
+      const url =
+        'https://storage.googleapis.com/cherry/products/seller-1/sub/' +
+        segment +
+        'photo.jpg';
+      expect(() =>
+        assertOwnedProductImages([url], 'seller-1', 'cherry'),
+      ).toThrow(ListingSafetyError);
+      expect(photoPath(url, 'seller-1', 'cherry')).toBe(
+        'products/seller-1/sub/photo.jpg',
+      );
+      expect(photoPath(url, null, 'cherry')).toBe(
+        'products/seller-1/sub/photo.jpg',
+      );
+    },
+  );
+
+  it('checks the normalised bucket and owner for legacy references', () => {
+    const url =
+      'https://storage.googleapis.com/cherry/products/seller-1/../other/photo.jpg';
+    expect(photoPath(url, 'seller-1', 'cherry')).toBeNull();
+    expect(photoPath(url, null, 'cherry')).toBe('products/other/photo.jpg');
+    expect(photoPath(url, null, 'different')).toBeNull();
+  });
+
+  it.each(['a%20b.jpg', 'a b.jpg', '100%.jpg', 'café.jpg', '%2F.jpg', '%xx'])(
+    'matches literal gs names to their HTTPS representation: %s',
+    (name) => {
+      const path = 'products/seller-1/' + name;
+      const gs = 'gs://cherry/' + path;
+      const https =
+        'https://firebasestorage.googleapis.com/v0/b/cherry/o/' +
+        encodeURIComponent(path);
+      expect(photoPath(gs, 'seller-1', 'cherry')).toBe(path);
+      expect(photoPath(https, null, 'cherry')).toBe(path);
+    },
+  );
 
   it('recognises a legacy HTTP reference without admitting new ones', () => {
     const url =

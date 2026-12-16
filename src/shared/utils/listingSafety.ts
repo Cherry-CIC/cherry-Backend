@@ -54,12 +54,15 @@ export function assertOwnedProductImages(
   bucket = process.env.FIREBASE_STORAGE_BUCKET,
 ): void {
   if (!bucket) throw new Error('Missing listing storage bucket');
-  if (
-    images.some(
-      (image) =>
-        !/^(https|gs):\/\//i.test(image) || !photoPath(image, uid, bucket),
-    )
-  ) {
+  const invalid = images.some((image) => {
+    if (!/^(https|gs):\/\//i.test(image)) return true;
+    // Reject ambiguous new URLs before URL normalisation can hide dot segments.
+    const raw = image.split(/[?#]/, 1)[0];
+    if (/^https:/i.test(image) && /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(raw))
+      return true;
+    return !photoPath(image, uid, bucket);
+  });
+  if (invalid) {
     throw new ListingSafetyError(
       400,
       'LISTING_MEDIA_NOT_OWNED',
@@ -91,23 +94,27 @@ export function photoPath(
   bucket: string,
 ): string | null {
   try {
-    // URL normalises raw and encoded dot segments before exposing pathname.
-    const raw = value.split(/[?#]/, 1)[0];
-    if (raw.includes('\\') || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(raw))
-      return null;
-    const url = new URL(value);
-    // Recognise legacy HTTP references when checking for shared objects.
-    if (!['gs:', 'https:', 'http:'].includes(url.protocol)) return null;
-    const parts =
-      url.protocol === 'gs:'
-        ? [url.hostname, url.pathname.slice(1)]
-        : url.hostname === 'firebasestorage.googleapis.com'
-          ? url.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/)?.slice(1)
+    if (value.split(/[?#]/, 1)[0].includes('\\')) return null;
+    let path: string;
+    if (/^gs:\/\//i.test(value)) {
+      // gs object names are literal. In particular, %20 and a space differ.
+      const object = value.match(/^gs:\/\/([^/]+)\/(.+)$/i);
+      if (!object || object[1] !== bucket) return null;
+      path = object[2];
+    } else {
+      // Resolve legacy HTTP dot segments as the original client did, then
+      // check the resulting bucket, owner and decoded object segments.
+      const url = new URL(value);
+      if (!['https:', 'http:'].includes(url.protocol)) return null;
+      const parts =
+        url.hostname === 'firebasestorage.googleapis.com'
+          ? url.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/)
           : url.hostname === 'storage.googleapis.com'
-            ? url.pathname.match(/^\/([^/]+)\/(.+)$/)?.slice(1)
+            ? url.pathname.match(/^\/([^/]+)\/(.+)$/)
             : null;
-    if (!parts || decodeURIComponent(parts[0]) !== bucket) return null;
-    const path = decodeURIComponent(parts[1]);
+      if (!parts || decodeURIComponent(parts[1]) !== bucket) return null;
+      path = decodeURIComponent(parts[2]);
+    }
     if (
       (owner !== null && (!owner || !path.startsWith(`products/${owner}/`))) ||
       !/^products\/[^/]+\//.test(path) ||

@@ -2,6 +2,17 @@ jest.mock('../../../shared/config/firebaseConfig', () => ({
   firestore: {},
 }));
 
+const mockMetadata = jest.fn();
+const mockDownload = jest.fn();
+jest.mock('firebase-admin/storage', () => ({
+  getStorage: () => ({
+    bucket: () => ({
+      name: 'demo',
+      file: () => ({ getMetadata: mockMetadata, download: mockDownload }),
+    }),
+  }),
+}));
+
 import { ReportRepository } from '../repositories/ReportRepository';
 
 const createFixture = () => {
@@ -14,7 +25,15 @@ const createFixture = () => {
     createdAt: new Date(),
     updatedAt: new Date(),
   };
-  const productRef = { path: 'products/product-1' };
+  const productRef = {
+    path: 'products/product-1',
+    get: jest.fn().mockResolvedValue({
+      data: () => ({
+        userId: 'owner',
+        product_images: ['gs://demo/products/owner/a.jpg'],
+      }),
+    }),
+  };
   const reportRef = {
     id: 'report-1',
     path: 'reports/report-1',
@@ -46,6 +65,57 @@ const createFixture = () => {
 };
 
 describe('ReportRepository', () => {
+  it.each(['gzip', 'GZIP', 'br', 'gzip, identity', 'identity', undefined])(
+    'checks photo encoding %s before downloading',
+    async (encoding) => {
+      const { repository } = createFixture();
+      mockMetadata.mockResolvedValueOnce([
+        {
+          contentType: 'image/jpeg',
+          contentEncoding: encoding,
+          size: '120',
+          generation: '1',
+        },
+      ]);
+      mockDownload.mockClear().mockResolvedValue([Buffer.from('test')]);
+      const result = await repository.photo('report-1', 0);
+      if (encoding && encoding !== 'identity') {
+        expect(result).toBeNull();
+        expect(mockDownload).not.toHaveBeenCalled();
+      } else expect(result?.bytes.toString()).toBe('test');
+    },
+  );
+
+  it.each([undefined, 'invalid', '0', String(10 * 1024 * 1024 + 1)])(
+    'refuses unavailable or excessive photo size %s before download',
+    async (size) => {
+      const { repository } = createFixture();
+      mockMetadata.mockResolvedValueOnce([
+        { contentType: 'image/jpeg', size, generation: '1' },
+      ]);
+      mockDownload.mockClear();
+      expect(await repository.photo('report-1', 0)).toBeNull();
+      expect(mockDownload).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['resolved', 'rejected'] as const)(
+    'only updates attribution on a changed decision to %s',
+    async (status) => {
+      const { repository, transaction } = createFixture();
+      await repository.updateStatus('report-1', status, 'second', 'note');
+      const updates = transaction.update.mock.calls[0][1];
+      expect(updates).not.toHaveProperty('purgeAt');
+      if (status === 'rejected') {
+        expect(updates.resolvedBy).toBe('second');
+        expect(updates.resolvedAt).toBeInstanceOf(Date);
+      } else {
+        expect(updates).not.toHaveProperty('resolvedBy');
+        expect(updates).not.toHaveProperty('resolvedAt');
+      }
+    },
+  );
+
   it('creates product reports atomically with a write that serialises listing deletion', async () => {
     const { repository, productRef, reportRef, transaction, db } =
       createFixture();

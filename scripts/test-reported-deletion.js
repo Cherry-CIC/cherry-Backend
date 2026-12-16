@@ -1,7 +1,8 @@
 // See docs/reported-listing-deletion.md for local emulator setup.
 const assert = require('node:assert/strict');
 assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^127\.0\.0\.1:\d+$/);
-process.env.FIREBASE_PROJECT_ID = 'demo-cherry-' + Date.now();
+process.env.FIREBASE_PROJECT_ID =
+  'demo-cherry-' + require('node:crypto').randomBytes(6).toString('hex');
 assert.match(
   process.env.FIREBASE_STORAGE_EMULATOR_HOST || '',
   /^127\.0\.0\.1:\d+$/,
@@ -9,7 +10,17 @@ assert.match(
 process.env.FIREBASE_STORAGE_BUCKET =
   process.env.FIREBASE_PROJECT_ID + '.appspot.com';
 process.env.FIREBASE_API_KEY = 'demo-key';
-process.env.NODE_ENV = 'production';
+if (process.argv.includes('--development')) {
+  // Exercise the service-account branch with a disposable key and loopback emulators.
+  process.env.NODE_ENV = 'development';
+  process.env.FIREBASE_CLIENT_EMAIL =
+    'local@demo-cherry.iam.gserviceaccount.com';
+  process.env.FIREBASE_PRIVATE_KEY = require('node:crypto')
+    .generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ type: 'pkcs8', format: 'pem' });
+} else {
+  process.env.NODE_ENV = 'production';
+}
 process.env.REPORTED_LISTING_DELETION_PAUSED = 'false';
 require('ts-node/register/transpile-only');
 const { firestore: db } = require('../src/shared/config/firebaseConfig');
@@ -254,13 +265,27 @@ async function test() {
     'Final note',
   );
   assert.deepEqual(edited.purgeAt, resolved.purgeAt);
+  const changed = await reports.updateStatus(live.id, 'rejected', 'second');
+  assert.equal(changed.resolvedBy, 'second');
+  assert.deepEqual(changed.purgeAt, resolved.purgeAt);
+  const noteOnly = await reports.updateStatus(
+    live.id,
+    'rejected',
+    'third',
+    'Details',
+  );
+  assert.equal(noteOnly.resolvedBy, 'second');
+  assert.deepEqual(noteOnly.resolvedAt, changed.resolvedAt);
+  assert.deepEqual(noteOnly.purgeAt, resolved.purgeAt);
   await jobs.expireReports(edited.purgeAt);
   assert.equal(await reports.getById(live.id), null);
   console.log(
     'Passed manual closure, concurrent edit protection, reopening and expiry',
   );
 
-  const path = 'products/owner/album/nested/test.jpg';
+  const path = 'products/owner/album/nested/test%20photo.jpg';
+  const distinct = bucket.file(path.replace('%20', ' '));
+  await save(distinct, 'different object');
   const original = bucket.file(path);
   await save(original, 'original');
   const url =
@@ -324,6 +349,43 @@ async function test() {
   assert.ok(!(await original.exists())[0]);
   console.log(
     'Passed nested admin photo, cross-owner sharing, 451 likes and eventual removal',
+  );
+
+  assert.equal((await distinct.download())[0].toString(), 'different object');
+
+  // A legacy HTTP URL can be on either side of the shared-file check.
+  const legacy =
+    'https://storage.googleapis.com/' +
+    bucket.name +
+    '/products/owner/album/old/../nested/test%2520photo.jpg';
+  for (const [source, remaining] of [
+    [legacy, url],
+    [url, legacy],
+  ]) {
+    await save(original, 'legacy');
+    const a = await db
+      .collection('products')
+      .add({ ...listing, product_images: [source] });
+    const b = await db
+      .collection('products')
+      .add({ ...listing, userId: 'other', product_images: [remaining] });
+    const report = await createReport(a.id);
+    assert.equal(
+      (await reports.photo(report.id, 0)).bytes.toString(),
+      'legacy',
+    );
+    await remove(a.id);
+    await jobs.runDue(later());
+    const queued = await db.doc('listing_cleanup/' + a.id).get();
+    assert.deepEqual(queued.get('paths'), [path]);
+    assert.ok((await original.exists())[0]);
+    await service.deleteProduct(b.id, 'other');
+    await jobs.runDue(queued.get('due').toDate());
+    assert.ok(!(await original.exists())[0]);
+    assert.ok((await distinct.exists())[0]);
+  }
+  console.log(
+    'Passed legacy URL queueing, shared references and literal percent names',
   );
 
   await save(original, 'retry');

@@ -230,14 +230,21 @@ export class ReportRepository {
     try {
       const file = bucket.file(path);
       const [meta] = await file.getMetadata();
+      // Stored size only bounds the response when the object is unencoded.
+      const size = Number(meta.size);
       if (
+        (meta.contentEncoding != null &&
+          meta.contentEncoding.trim().toLowerCase() !== 'identity') ||
+        !meta.generation ||
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
         !validImage.test(meta.contentType ?? '') ||
-        Number(meta.size) > 10 * 1024 * 1024
+        size > 10 * 1024 * 1024
       )
         return null;
       const [bytes] = await bucket
         .file(path, { generation: meta.generation })
-        .download();
+        .download({ decompress: false });
       return { bytes, type: meta.contentType! };
     } catch (error) {
       if ((error as { code?: number })?.code === 404) return null;
@@ -282,11 +289,12 @@ export class ReportRepository {
           ? { adminNote: note || FieldValue.delete() }
           : {}),
       };
-      if (closed && (!isClosed(data.status) || data.targetType !== 'product')) {
+      if (closed && (status !== data.status || data.targetType !== 'product')) {
         if (data.targetType === 'product') {
           const resolvedAt = new Date();
           updates.resolvedAt = resolvedAt;
-          updates.purgeAt = threeMonthsAfter(resolvedAt);
+          if (!isClosed(data.status))
+            updates.purgeAt = threeMonthsAfter(resolvedAt);
         } else {
           updates.resolvedAt = FieldValue.serverTimestamp();
         }

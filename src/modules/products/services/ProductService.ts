@@ -2,6 +2,7 @@ import { parseListingEdit } from '../validators/productValidator';
 import {
   assertOwner,
   isModerationHidden,
+  photoPath,
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
 import { Product, ProductStatus } from '../model/Product';
@@ -382,11 +383,12 @@ export class ProductService {
     assertOwner(existing, uid);
     const updated = await this.productRepo.update(id, validated, uid);
     if (validated.product_images) {
-      const retainedImages = new Set(validated.product_images);
-      const removedImages = existing.product_images.filter(
-        (image) => !retainedImages.has(image),
+      await this.deleteProductMedia(
+        id,
+        existing.product_images,
+        validated.product_images,
+        uid,
       );
-      await this.deleteProductMedia(id, removedImages, uid);
     }
     return updated;
   }
@@ -398,23 +400,18 @@ export class ProductService {
 
   private async deleteProductMedia(
     productId: string,
-    imageUrls: string[],
+    previous: string[],
+    current: string[],
     uid: string,
   ): Promise<void> {
-    const configuredBucket = this.mediaBucket;
-    const paths = [
-      ...new Set(
-        imageUrls
-          .map((url) =>
-            this.storagePathForOwnedMedia(url, uid, configuredBucket?.name),
-          )
-          .filter((path): path is string => path !== null),
-      ),
-    ];
-    if (paths.length === 0) return;
-
-    const bucket =
-      configuredBucket ?? (getStorage().bucket() as StorageBucketLike);
+    const bucket = this.mediaBucket ?? getStorage().bucket();
+    const name = bucket.name;
+    if (!name) return;
+    const resolve = (url: string) => photoPath(url, uid, name);
+    const kept = new Set(current.map(resolve));
+    const paths = [...new Set(previous.map(resolve))].filter(
+      (path): path is string => !!path && !kept.has(path),
+    );
 
     const results = await Promise.allSettled(
       paths.map((path) => bucket.file(path).delete()),
@@ -427,47 +424,6 @@ export class ProductService {
         totalFiles: paths.length,
       });
     }
-  }
-
-  private storagePathForOwnedMedia(
-    value: string,
-    uid: string,
-    bucketName?: string,
-  ): string | null {
-    let parsed: URL;
-    try {
-      parsed = new URL(value);
-    } catch {
-      return null;
-    }
-
-    let urlBucket: string | undefined;
-    let objectPath: string | undefined;
-    if (parsed.protocol === 'gs:') {
-      urlBucket = parsed.hostname;
-      objectPath = decodeURIComponent(parsed.pathname.slice(1));
-    } else if (parsed.hostname === 'firebasestorage.googleapis.com') {
-      const match = parsed.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/);
-      if (match) {
-        urlBucket = decodeURIComponent(match[1]);
-        objectPath = decodeURIComponent(match[2]);
-      }
-    } else if (parsed.hostname === 'storage.googleapis.com') {
-      const parts = parsed.pathname.split('/').filter(Boolean);
-      if (parts.length > 1) {
-        urlBucket = decodeURIComponent(parts[0]);
-        objectPath = decodeURIComponent(parts.slice(1).join('/'));
-      }
-    }
-
-    if (!objectPath || (bucketName && urlBucket && urlBucket !== bucketName)) {
-      return null;
-    }
-
-    const allowedPrefixes = [`products/${uid}/`];
-    return allowedPrefixes.some((prefix) => objectPath.startsWith(prefix))
-      ? objectPath
-      : null;
   }
 
   async unlistProduct(id: string, uid: string): Promise<Product | null> {

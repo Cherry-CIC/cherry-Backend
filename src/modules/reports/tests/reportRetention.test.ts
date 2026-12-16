@@ -18,7 +18,7 @@ it.each([
   'gs://demo/products/other/1.jpg',
   'https://storage.googleapis.com/demo/products/owner/%2E%2E%2F1.jpg',
   'https://example.com/demo/products/owner/1.jpg',
-  'gs://demo/products/owner/%xx',
+  'https://storage.googleapis.com/demo/products/owner/%xx',
 ])('refuses unsafe storage reference %s', (value) => {
   expect(photoPath(value, 'owner', 'demo')).toBeNull();
 });
