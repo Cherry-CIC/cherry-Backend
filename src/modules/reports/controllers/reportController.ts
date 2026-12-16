@@ -139,17 +139,14 @@ export const updateAdminReportStatus = async (
   const note =
     typeof req.body?.note === 'string' ? req.body.note.trim() : undefined;
   const expected = req.body?.expected;
-  const retain = req.body?.retainForAppeal;
+
   const adminId = (req as any).user?.uid;
   if (
     !reportId ||
     !isSafeTargetIdentifier(reportId) ||
     !adminId ||
-    (expected !== undefined &&
-      (typeof expected?.updatedAt !== 'string' ||
-        typeof expected?.deleted !== 'boolean')) ||
-    (retain !== undefined && typeof retain !== 'boolean') ||
-    (retain && (!note || !['resolved', 'rejected'].includes(status ?? ''))) ||
+    (expected !== undefined && typeof expected?.updatedAt !== 'string') ||
+    req.body?.retainForAppeal === true ||
     !status ||
     !REPORT_STATUSES.includes(status as ReportStatus) ||
     (note && note.length > 2000)
@@ -163,7 +160,6 @@ export const updateAdminReportStatus = async (
       status as ReportStatus,
       adminId,
       note,
-      retain === true,
       expected,
     );
     if (!report) {

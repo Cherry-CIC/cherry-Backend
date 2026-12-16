@@ -1,6 +1,16 @@
-import { CASES, ListingEvidence, listingDetails, isClosed } from '../../reports/services/ListingEvidence';
+import {
+  CLEANUP,
+  pathsFor,
+  checkPendingPhotos,
+} from '../services/ListingCleanup';
+import {
+  threeMonthsAfter,
+  isClosed,
+  REPORT_STATUSES,
+} from '../../reports/model/Report';
 import {
   assertOwner,
+  isModerationHidden,
   assertOwnedProductImages,
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
@@ -35,7 +45,7 @@ export interface ProductQueryPage {
 }
 
 export class ProductRepository {
-  constructor(private readonly db: FirebaseFirestore.Firestore = firestore, private readonly evidence = new ListingEvidence(db)) {}
+  constructor(private readonly db: FirebaseFirestore.Firestore = firestore) {}
   private collectionName = 'products';
 
   async getAll(): Promise<Product[]> {
@@ -96,6 +106,7 @@ export class ProductRepository {
           'ACCOUNT_DELETION_PENDING',
           'Account deletion is in progress.',
         );
+      await checkPendingPhotos(tx, this.db, product.product_images);
       tx.create(ref, {
         ...stored,
         createdAt: FieldValue.serverTimestamp(),
@@ -170,6 +181,14 @@ export class ProductRepository {
             'Choose an existing category.',
           );
       }
+      if (changes.product_images) {
+        await checkPendingPhotos(
+          tx,
+          this.db,
+          changes.product_images,
+          data.product_images,
+        );
+      }
       const updates = {
         ...changes,
         hasBeenEdited: true,
@@ -180,24 +199,13 @@ export class ProductRepository {
     });
   }
 
-  // Deletion returns only media eligible for cleanup, from the committed snapshot.
-  async changeAvailability(
-    id: string,
-    uid: string,
-    status: 'delete',
-  ): Promise<string[]>;
-  async changeAvailability(
-    id: string,
-    uid: string,
-    status: 'active' | 'unlisted',
-  ): Promise<Product>;
   async changeAvailability(
     id: string,
     uid: string,
     status: 'active' | 'unlisted' | 'delete',
-  ): Promise<Product | string[]> {
+  ): Promise<Product | null> {
     const ref = this.db.collection(this.collectionName).doc(id);
-    const result = await this.db.runTransaction(async (tx): Promise<Product | string[] | 'archive'> => {
+    return this.db.runTransaction(async (tx): Promise<Product | null> => {
       const doc = await tx.get(ref);
       if (!doc.exists)
         throw new ListingSafetyError(
@@ -218,7 +226,8 @@ export class ProductRepository {
         );
       if (
         status === 'delete' &&
-        (data.status === 'sold' || data.hasSales === true ||
+        (data.status === 'sold' ||
+          data.hasSales === true ||
           orders.docs.some(
             (order) => order.data().paymentStatus === 'succeeded',
           ))
@@ -235,39 +244,52 @@ export class ProductRepository {
           'This listing has no available stock.',
         );
       if (status === 'delete') {
+        const reports = await tx.get(
+          this.db.collection('reports').where('targetId', '==', id),
+        );
+        const related = reports.docs.filter(
+          (r) => r.get('targetType') === 'product',
+        );
         if (
-          data.hidden === true ||
-          data.moderationStatus === 'hidden' ||
-          data.retentionHold === true
-        )
+          isModerationHidden(data) ||
+          data.retentionHold === true ||
+          related.some(
+            (r) =>
+              r.get('retentionHold') ||
+              !REPORT_STATUSES.includes(r.get('status')),
+          )
+        ) {
           throw new ListingSafetyError(
             409,
             'LISTING_REVIEW_REQUIRED',
             'This listing needs to be reviewed before it can be deleted.',
           );
-        const reports = await tx.get(
-          this.db.collection('reports').where('targetId', '==', id),
-        );
-        const needsReview = reports.docs.some(
-          report => report.get('targetType') === 'product' && !isClosed(report.get('status')),
-        );
-        const evidence = this.db.collection(CASES).doc(id);
-        const previous = await tx.get(evidence);
-        if (previous.get('removedAt') || previous.get('retentionHold') ||
-            reports.docs.some(r => r.get('targetType') === 'product' && r.get('retentionHold'))) {
-          throw new ListingSafetyError(409, 'LISTING_REVIEW_REQUIRED', 'Listing under review.');
         }
-        if (needsReview) {
-          const sources = [...new Set<string>(data.product_images ?? [])];
-          tx.set(evidence, {
-            listing: listingDetails(data),
-            sources, imageCount: sources.length,
-            mediaDue: new Date(0),
-            removedAt: FieldValue.serverTimestamp(),
+        const now = new Date();
+        for (const report of related) {
+          if (isClosed(report.get('status'))) continue;
+          // Replace rather than merge so no free text or identities survive closure.
+          tx.set(report.ref, {
+            targetType: 'product',
+            targetId: id,
+            status: 'resolved',
+            resolution: 'removed_by_seller',
+            reason: 'Removed by seller',
+            createdAt:
+              report.get('createdAt') instanceof Timestamp
+                ? report.get('createdAt')
+                : now,
+            updatedAt: now,
+            resolvedAt: now,
+            purgeAt: threeMonthsAfter(now),
           });
         }
+        tx.create(this.db.collection(CLEANUP).doc(id), {
+          paths: pathsFor(data.product_images, uid),
+          due: FieldValue.serverTimestamp(),
+        });
         tx.delete(ref);
-        return needsReview ? 'archive' : data.product_images ?? [];
+        return null;
       }
       if (data.status === status) return this.mapToProduct(id, data);
       const updates = {
@@ -277,28 +299,6 @@ export class ProductRepository {
       tx.update(ref, updates);
       return this.mapToProduct(id, { ...data, ...updates });
     });
-    if (status === 'delete') {
-      await Promise.all([
-        this.deleteLikesByProductId(id),
-        result === 'archive' ? this.evidence.tryMedia(id) : undefined,
-      ]);
-    }
-    return result === 'archive' ? [] : result;
-  }
-
-  private async deleteLikesByProductId(productId: string): Promise<void> {
-    while (true) {
-      const snapshot = await this.db
-        .collection('user_likes')
-        .where('productId', '==', productId)
-        .limit(450)
-        .get();
-      if (snapshot.empty) return;
-      const batch = this.db.batch();
-      snapshot.docs.forEach((like) => batch.delete(like.ref));
-      await batch.commit();
-      if (snapshot.size < 450) return;
-    }
   }
 
   async getProductsByCategory(categoryId: string): Promise<Product[]> {

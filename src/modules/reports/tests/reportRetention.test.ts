@@ -1,4 +1,5 @@
-import { photoPath, threeMonthsAfter } from '../services/ListingEvidence';
+import { photoPath } from '../../../shared/utils/listingSafety';
+import { threeMonthsAfter } from '../model/Report';
 
 it.each([
   ['2026-01-31', '2026-04-30'],

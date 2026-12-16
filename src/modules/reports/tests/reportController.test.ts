@@ -144,7 +144,11 @@ describe('reportController', () => {
   });
 
   it('lists admin reports with filters', async () => {
-    mockList.mockResolvedValue({ reports: [], nextCursor: null, hasMore: false });
+    mockList.mockResolvedValue({
+      reports: [],
+      nextCursor: null,
+      hasMore: false,
+    });
     const res = response();
 
     await listAdminReports(
@@ -159,6 +163,20 @@ describe('reportController', () => {
       limit: 10,
       cursor: undefined,
     });
+  });
+
+  it('rejects requests for unsupported appeal retention', async () => {
+    const res = response();
+    await updateAdminReportStatus(
+      {
+        user: { uid: 'admin-1' },
+        params: { reportId: 'report-1' },
+        body: { status: 'resolved', retainForAppeal: true },
+      } as any,
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockUpdateStatus).not.toHaveBeenCalled();
   });
 
   it('updates report status as the authenticated admin', async () => {
@@ -180,7 +198,6 @@ describe('reportController', () => {
       'resolved',
       'admin-1',
       'Handled',
-      false,
       undefined,
     );
   });

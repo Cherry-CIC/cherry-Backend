@@ -29,8 +29,7 @@ export function exposedListing<T extends object>(data: T): T {
   if (result.status === undefined && typeof result.number === 'number') {
     result.status = result.number > 0 ? 'active' : 'sold';
   }
-  for (const key of ['hasSales', 'hasBeenEdited'])
-    delete result[key];
+  for (const key of ['hasSales', 'hasBeenEdited']) delete result[key];
   return result as T;
 }
 
@@ -77,5 +76,51 @@ export function assertOwnedProductImages(images: string[], uid: string): void {
         'Listing images must belong to the authenticated seller.',
       );
     }
+  }
+}
+
+export function isModerationHidden(data: Record<string, unknown>): boolean {
+  return (
+    data.moderationStatus === 'hidden' ||
+    [
+      'hidden',
+      'isHidden',
+      'moderationHidden',
+      'deleted',
+      'isDeleted',
+      'removed',
+      'isRemoved',
+    ].some((k) => data[k] === true) ||
+    ['hiddenAt', 'deletedAt', 'removedAt'].some((k) => data[k] != null)
+  );
+}
+
+// Canonicalise before checking ownership or comparing two references to one object.
+export function photoPath(
+  value: string,
+  owner: string | null,
+  bucket: string,
+): string | null {
+  try {
+    const url = new URL(value);
+    const parts =
+      url.protocol === 'gs:'
+        ? [url.hostname, url.pathname.slice(1)]
+        : url.hostname === 'firebasestorage.googleapis.com'
+          ? url.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/)?.slice(1)
+          : url.hostname === 'storage.googleapis.com'
+            ? url.pathname.match(/^\/([^/]+)\/(.+)$/)?.slice(1)
+            : null;
+    if (!parts || decodeURIComponent(parts[0]) !== bucket) return null;
+    const path = decodeURIComponent(parts[1]);
+    if (
+      (owner !== null && (!owner || !path.startsWith(`products/${owner}/`))) ||
+      !/^products\/[^/]+\/[^/]+$/.test(path) ||
+      path.split('/').some((p) => !p || p === '.' || p === '..')
+    )
+      return null;
+    return path;
+  } catch {
+    return null;
   }
 }

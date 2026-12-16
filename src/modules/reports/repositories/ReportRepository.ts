@@ -1,14 +1,18 @@
+import { getStorage } from 'firebase-admin/storage';
 import {
-  CASES,
-  ListingEvidence,
-  listingDetails,
-  isClosed,
-  threeMonthsAfter,
-} from '../services/ListingEvidence';
+  photoPath,
+  isModerationHidden,
+  ListingSafetyError,
+} from '../../../shared/utils/listingSafety';
 import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { firestore } from '../../../shared/config/firebaseConfig';
-import { ListingSafetyError } from '../../../shared/utils/listingSafety';
-import { Report, ReportStatus, ReportTargetType } from '../model/Report';
+import {
+  isClosed,
+  threeMonthsAfter,
+  Report,
+  ReportStatus,
+  ReportTargetType,
+} from '../model/Report';
 
 export interface CreateReportInput {
   reporterId: string;
@@ -31,18 +35,34 @@ export interface ReportPage {
   hasMore: boolean;
 }
 
+const validImage = /^image\/(jpeg|png|webp|heic|heif|gif|avif)$/i;
+
+function listingDetails(data: FirebaseFirestore.DocumentData) {
+  return Object.fromEntries(
+    [
+      'userId',
+      'name',
+      'description',
+      'price',
+      'categoryId',
+      'charityId',
+      'quality',
+      'size',
+    ]
+      .filter((key) => data[key] !== undefined)
+      .map((key) => [key, data[key]]),
+  );
+}
+
 function listingState(data: FirebaseFirestore.DocumentData) {
-  if (data.hidden || data.moderationStatus === 'hidden') return 'hidden';
+  if (isModerationHidden(data)) return 'hidden';
   return data.status === 'sold' || data.status === 'unlisted'
     ? data.status
     : 'live';
 }
 
 export class ReportRepository {
-  constructor(
-    private readonly db = firestore,
-    private readonly evidence = new ListingEvidence(db),
-  ) {}
+  constructor(private readonly db = firestore) {}
 
   async create(input: CreateReportInput): Promise<Report> {
     const ref = this.db.collection('reports').doc();
@@ -102,6 +122,7 @@ export class ReportRepository {
           .filter(
             (r) =>
               r.targetType === 'product' &&
+              r.resolution !== 'removed_by_seller' &&
               /^[a-zA-Z0-9_-]{3,50}$/.test(r.targetId),
           )
           .map((r) => r.targetId),
@@ -111,7 +132,23 @@ export class ReportRepository {
     if (ids.length) {
       const products = await this.db.getAll(
         ...ids.map((id) => this.db.collection('products').doc(id)),
-        { fieldMask: ['name', 'hidden', 'moderationStatus', 'status'] },
+        {
+          fieldMask: [
+            'name',
+            'hidden',
+            'moderationStatus',
+            'status',
+            'isHidden',
+            'moderationHidden',
+            'hiddenAt',
+            'deleted',
+            'isDeleted',
+            'removed',
+            'isRemoved',
+            'deletedAt',
+            'removedAt',
+          ],
+        },
       );
       for (const product of products) {
         const data = product.data();
@@ -121,34 +158,16 @@ export class ReportRepository {
             state: listingState(data),
           });
       }
-      const missing = ids.filter((id) => !listings.has(id));
-      if (missing.length) {
-        const snapshots = await this.db.getAll(
-          ...missing.map((id) => this.db.collection(CASES).doc(id)),
-          { fieldMask: ['removedAt', 'discard', 'listing.name'] },
-        );
-        for (const doc of snapshots) {
-          listings.set(
-            doc.id,
-            doc.get('removedAt')
-              ? {
-                  state: 'deleted',
-                  name: doc.get('discard')
-                    ? undefined
-                    : doc.get('listing.name'),
-                }
-              : { state: 'unavailable' },
-          );
-        }
-      }
     }
     return {
       reports: reports.map((report) => ({
         ...report,
         listing:
-          report.targetType === 'product'
-            ? listings.get(report.targetId)
-            : undefined,
+          report.targetType !== 'product'
+            ? undefined
+            : report.resolution === 'removed_by_seller'
+              ? { state: 'deleted' }
+              : (listings.get(report.targetId) ?? { state: 'unavailable' }),
       })),
       nextCursor:
         snapshot.docs.length > input.limit ? docs[docs.length - 1].id : null,
@@ -165,37 +184,25 @@ export class ReportRepository {
     const report = await this.getById(id);
     if (!report) return null;
     if (report.targetType !== 'product') return { report, listing: null };
-    if (!/^[a-zA-Z0-9_-]{3,50}$/.test(report.targetId))
-      return { report, listing: { state: 'unavailable' } };
-    const target = report.targetId;
-    const [product, evidence] = await this.db.getAll(
-      this.db.collection('products').doc(target),
-      this.db.collection(CASES).doc(target),
-    );
-    const live = product.data();
-    const saved = evidence.data();
-    if (live) {
+    if (report.resolution === 'removed_by_seller')
       return {
         report,
-        listing: {
-          ...listingDetails(live),
-          state: listingState(live),
-          imageCount: live.product_images?.length ?? 0,
-        },
+        listing: { state: 'deleted', removedAt: report.resolvedAt },
       };
-    }
-    if (!saved?.removedAt) return { report, listing: { state: 'unavailable' } };
+    if (!/^[a-zA-Z0-9_-]{3,50}$/.test(report.targetId))
+      return { report, listing: { state: 'unavailable' } };
+    const live = (
+      await this.db.collection('products').doc(report.targetId).get()
+    ).data();
     return {
       report,
-      listing: {
-        ...(saved.discard ? {} : listingDetails(saved.listing ?? {})),
-        state: 'deleted',
-        removedAt: saved.removedAt.toDate(),
-        imageCount: saved.discard ? 0 : saved.imageCount,
-        appeal: saved.appeal === true,
-        pending: !!saved.sources && !saved.discard,
-        purgeAt: saved.purgeAt?.toDate() ?? null,
-      },
+      listing: live
+        ? {
+            ...listingDetails(live),
+            state: listingState(live),
+            imageCount: live.product_images?.length ?? 0,
+          }
+        : { state: 'unavailable' },
     };
   }
 
@@ -203,23 +210,39 @@ export class ReportRepository {
     const report = await this.getById(id);
     if (
       report?.targetType !== 'product' ||
+      report.resolution === 'removed_by_seller' ||
       !/^[a-zA-Z0-9_-]{3,50}$/.test(report.targetId) ||
       !Number.isSafeInteger(index) ||
       index < 0
     )
       return null;
-    const target = report.targetId;
-    const [product, evidence] = await this.db.getAll(
-      this.db.collection('products').doc(target),
-      this.db.collection(CASES).doc(target),
+    const live = (
+      await this.db.collection('products').doc(report.targetId).get()
+    ).data();
+    if (!live?.product_images?.[index] || !live.userId) return null;
+    const bucket = getStorage().bucket();
+    const path = photoPath(
+      live.product_images[index],
+      live.userId,
+      bucket.name,
     );
-    const live = product.data();
-    const saved = evidence.data();
-    if (live && index < live.product_images?.length)
-      return this.evidence.image(target, index, live);
-    if (!saved?.removedAt || saved.discard || index >= saved.imageCount)
-      return null;
-    return this.evidence.image(target, index);
+    if (!path) return null;
+    try {
+      const file = bucket.file(path);
+      const [meta] = await file.getMetadata();
+      if (
+        !validImage.test(meta.contentType ?? '') ||
+        Number(meta.size) > 10 * 1024 * 1024
+      )
+        return null;
+      const [bytes] = await bucket
+        .file(path, { generation: meta.generation })
+        .download();
+      return { bytes, type: meta.contentType! };
+    } catch (error) {
+      if ((error as { code?: number })?.code === 404) return null;
+      throw error;
+    }
   }
 
   async updateStatus(
@@ -227,8 +250,7 @@ export class ReportRepository {
     status: ReportStatus,
     adminId: string,
     note?: string,
-    retainForAppeal = false,
-    expected?: { updatedAt: string; deleted: boolean },
+    expected?: { updatedAt: string },
   ): Promise<Report | null> {
     const ref = this.db.collection('reports').doc(id);
     const closed = isClosed(status);
@@ -236,6 +258,13 @@ export class ReportRepository {
       const doc = await transaction.get(ref);
       if (!doc.exists) return false;
       const data = doc.data()!;
+      if (data.resolution === 'removed_by_seller') {
+        throw new ListingSafetyError(
+          409,
+          'REPORT_CLOSED',
+          'The seller removed this listing.',
+        );
+      }
       const conflict = new ListingSafetyError(
         409,
         'REPORT_CHANGED',
@@ -260,96 +289,37 @@ export class ReportRepository {
         updates.resolvedAt = FieldValue.delete();
         updates.resolvedBy = FieldValue.delete();
       }
-      let clean: string | undefined;
       if (data.targetType === 'product') {
-        const target = data.targetId;
-        if (!/^[a-zA-Z0-9_-]{3,50}$/.test(target)) {
-          throw new ListingSafetyError(
-            400,
-            'INVALID_TARGET',
-            'Invalid listing identifier.',
-          );
-        }
-        const caseRef = this.db.collection(CASES).doc(target);
         if (!closed) {
-          const product = await this.requireProduct(transaction, target, true);
+          const product = await this.requireProduct(transaction, data.targetId);
           transaction.update(product, {
             reportRevision: FieldValue.increment(1),
           });
-          transaction.set(
-            caseRef,
-            { purgeAt: FieldValue.delete(), discard: FieldValue.delete() },
-            { merge: true },
-          );
+          updates.purgeAt = FieldValue.delete();
         } else if (!isClosed(data.status)) {
-          const evidence = (await transaction.get(caseRef)).data();
-          if (expected && !!evidence?.removedAt !== expected.deleted)
-            throw conflict;
-          const product = await transaction.get(
-            this.db.collection('products').doc(target),
+          updates.purgeAt = threeMonthsAfter(new Date());
+          const listing = await transaction.get(
+            this.db.collection('products').doc(data.targetId),
           );
-          const reports = await transaction.get(
-            this.db.collection('reports').where('targetId', '==', target),
-          );
-          const related = reports.docs.filter(
-            (r) => r.get('targetType') === 'product',
-          );
-          const held =
-            evidence?.retentionHold ||
-            product.get('retentionHold') ||
-            related.some((r) => r.get('retentionHold'));
-          if (!held) {
+          if (!data.retentionHold && !listing.get('retentionHold')) {
             updates.reporterId = FieldValue.delete();
             updates.message = FieldValue.delete();
-          }
-          if (retainForAppeal && evidence?.listing) {
-            transaction.set(caseRef, { appeal: true }, { merge: true });
-          }
-          if (related.every((r) => r.id === id || isClosed(r.get('status')))) {
-            const changes: FirebaseFirestore.DocumentData = {
-              purgeAt: threeMonthsAfter(new Date()),
-            };
-            if (
-              evidence?.removedAt &&
-              !held &&
-              !retainForAppeal &&
-              !evidence.appeal
-            ) {
-              changes.discard = true;
-              if (!evidence.lease) changes.mediaDue = new Date();
-              clean = target;
-            }
-            transaction.set(caseRef, changes, { merge: true });
           }
         }
       }
       transaction.update(ref, updates);
-      return { clean };
+      return true;
     });
     if (!exists) return null;
-    if (exists.clean) await this.evidence.tryMedia(exists.clean);
     return this.getById(id);
   }
 
   private async requireProduct(
     transaction: FirebaseFirestore.Transaction,
     productId: string,
-    allowEvidence = false,
   ): Promise<FirebaseFirestore.DocumentReference> {
     const ref = this.db.collection('products').doc(productId);
     const product = await transaction.get(ref);
-    if (!product.exists && allowEvidence) {
-      const evidence = this.db.collection(CASES).doc(productId);
-      const saved = (await transaction.get(evidence)).data();
-      if (saved?.discard && saved.lease) {
-        throw new ListingSafetyError(
-          409,
-          'LISTING_REVIEW_REQUIRED',
-          'Clean-up in progress. Please retry.',
-        );
-      }
-      if (saved?.removedAt) return evidence;
-    }
     if (!product.exists) {
       throw new ListingSafetyError(
         404,
@@ -364,6 +334,7 @@ export class ReportRepository {
     return {
       id,
       ...data,
+      ...(data.purgeAt ? { purgeAt: this.toDate(data.purgeAt) } : {}),
       createdAt: this.toDate(data.createdAt),
       updatedAt: this.toDate(data.updatedAt),
       ...(data.resolvedAt ? { resolvedAt: this.toDate(data.resolvedAt) } : {}),

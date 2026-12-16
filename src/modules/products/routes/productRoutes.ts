@@ -863,7 +863,7 @@ router.post('/:id/relist', authMiddleware, validateProductId, relistProduct);
  * /api/products/{id}:
  *   delete:
  *     summary: Delete an owned, unsold listing
- *     description: Removes the listing and its associated likes after the deletion is committed.
+ *     description: Removes the listing, closes outstanding product reports as removed by seller and queues likes and photo clean-up.
  *     security:
  *       - bearerAuth: []
  *     tags: [Products]

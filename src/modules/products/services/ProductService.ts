@@ -1,6 +1,7 @@
 import { parseListingEdit } from '../validators/productValidator';
 import {
   assertOwner,
+  isModerationHidden,
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
 import { Product, ProductStatus } from '../model/Product';
@@ -391,8 +392,7 @@ export class ProductService {
   }
 
   async deleteProduct(id: string, uid: string): Promise<boolean> {
-    const images = await this.productRepo.changeAvailability(id, uid, 'delete');
-    if (images.length) await this.deleteProductMedia(id, images, uid);
+    await this.productRepo.changeAvailability(id, uid, 'delete');
     return true;
   }
 
@@ -822,20 +822,7 @@ export class ProductService {
   }
 
   isModerationHidden(product: Product): boolean {
-    const raw = product as unknown as Record<string, unknown>;
-    return (
-      product.hidden === true ||
-      raw.isHidden === true ||
-      raw.moderationHidden === true ||
-      product.moderationStatus === 'hidden' ||
-      (product.hiddenAt !== undefined && product.hiddenAt !== null) ||
-      raw.deleted === true ||
-      raw.isDeleted === true ||
-      raw.removed === true ||
-      raw.isRemoved === true ||
-      (raw.deletedAt !== undefined && raw.deletedAt !== null) ||
-      (raw.removedAt !== undefined && raw.removedAt !== null)
-    );
+    return isModerationHidden(product as unknown as Record<string, unknown>);
   }
 
   private hasStock(product: Product): boolean {

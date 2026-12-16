@@ -1,29 +1,28 @@
-# Reported listings
+# Seller removal of reported listings
 
-An owner can remove an unsold listing with open reports. The existing DELETE response is unchanged. A sale, active payment, hidden listing or explicit hold still blocks deletion. Firestore removes the product and records a limited snapshot in `reported_listing_evidence/{productId}` atomically. Creation of a product report through the API shares the product transaction lock. Once deleted, the listing cannot receive new reports through this API.
+An ordinary product report does not block an owner's DELETE request. The existing checks still protect purchases, active reservations, hidden listings and retention holds. An unknown product report status blocks deletion for review.
 
-## Admin contract
+One Firestore transaction removes the product, closes its open and reviewing product reports and queues likes and photo clean-up. An eligible deletion returns the existing HTTP 200 response with null data. It does not wait for Storage. API report creation and reopening require the product in a transaction. Existing closed decisions and reports about people or charities are unchanged.
 
-- List reports as before with `GET /api/admin/reports`. Open a report with `GET /api/admin/reports/{id}`. The response data contains the report and a listing. The listing is null for other targets. Its state is live, hidden, unlisted, sold, deleted or unavailable. Only a documented seller deletion is labelled deleted. The removal date remains available after photo disposal.
-- Use the same admin bearer token for `GET /api/admin/reports/{id}/photos/{index}` with a zero-based index below imageCount. The response contains image bytes. Never store them in local storage. Show an unavailable state on 404 and refresh if pending.
-- PATCH the status as before. On closing a deleted listing report, set `retainForAppeal: true` only if required and supply a reason in the note. This preserves the snapshot for the whole case. Do not include unnecessary personal information in notes.
+## Dashboard and retention
 
-## Retention
+- A seller closure records the product ID, report type, dates, resolved status, fixed reason “Removed by seller” and resolution `removed_by_seller`. It discards the original reason, messages, identities and notes. No listing snapshot or photo copy is created.
+- Admin report list and detail return listing state `deleted` for this outcome. Detail includes `removedAt`. Photos return 404. Status and note changes return 409, even from a stale tab. A missing product without that outcome is `unavailable`.
+- Existing listings still support authenticated admin photo review. Send `expected.updatedAt` from the last report read when saving. Refresh on conflict.
+- Manual product report closure removes the reporter ID and message unless held. Reopening requires an existing product and cancels expiry. Editing a closed report does not extend its deadline.
+- Product reports closed by this API are due for deletion after three calendar months in UTC, clamped to the final day of the month. The runner checks the report and listing for holds again and defers held records for a day. Historical closed reports are not migrated.
 
-For product reports closed through this version of the API, remove the reporter ID and free-text message at closure unless held. After the last report closes, remove the deleted listing snapshot and private photos immediately unless held or explicitly needed for an appeal. Reopening pauses expiry but cannot recover discarded data. Record the decision, reason, admin note and identifiers for at most three calendar months from final closure, clamped to the last day of the target UTC month. Repeated edits to closed cases do not extend the deadline.
+## Operations
 
-The existing authenticated scheduled jobs endpoint processes due records on each invocation. It checks related reports and holds again before deleting. Cases on hold are checked again the next day. To preserve a case, set retentionHold on the case before closure. Release it only when authorised. The sweep handles up to 10 outstanding media jobs and 25 expiring cases per call. Larger cases remove up to 400 reports per pass. Existing closed records are not migrated. User and charity reports are outside this listing policy.
+The existing authenticated `POST /api/internal/scheduled-jobs/run` runs general jobs, up to 20 listing clean-ups and up to 100 report expiries independently. Monitor errors, deferred tasks and the oldest due record. Actual removal depends on successful runs and available capacity.
 
-## Release checks
+`listing_cleanup/{productId}` holds only a due time and distinct owned object paths. Each pass removes up to 450 likes per task. To detect shared files across different URLs or sellers, a batch with photos reads the image fields of all remaining products once. This costs one read per listing. Reassess as the catalogue grows. Create and edit requests cannot add references to pending photos. The worker skips shared files and newer uploads, uses a generation precondition and retries failures after five minutes. Public originals may still be accessible until clean-up. Bucket recovery settings apply separately.
 
-1. Confirm client access is denied to the case collection and Storage prefix `report-evidence/`, including bucket IAM. Product reports should go through the API. Check for any older direct Firestore writers. Coordinate rules changes separately.
-2. Verify the configured bucket and service account with disposable development data. Storage work follows the database commit. Each supported image is written privately without the public download token before removing the matching original generation. Originals still referenced by the seller's other listings are kept. Missing, unsupported or foreign files may be unavailable. Storage failures leave a retry due after five minutes. A public original may remain accessible until transfer succeeds. Review deferred media logs, bucket recovery settings and overdue jobs.
-3. Confirm the existing authenticated POST /api/internal/scheduled-jobs/run is invoked at least daily with capacity for the backlog. Deploying this code alone does not create a schedule. Check the privacy notice and agree handling for historical data before release.
-4. Deploy backend before the admin dashboard. If rolling back, preserve the runner and private records until pending work has drained. Never restore removed products automatically.
+Before release, verify the development runner authenticates, restrict client access to the queue, check direct Firestore report writers and verify the configured Storage bucket and report filter indexes. Direct writes can bypass API checks. Use disposable development data. Release the backend before the dashboard and preserve pending tasks on rollback.
 
 ## Local verification
 
-Start Firestore and Storage emulators on loopback with a demo project and client access denied. Use the actual local ports in this command.
+Run the configured Jest suite and start Firestore and Storage emulators bound to loopback with client access denied. The script uses an isolated demo project. Substitute the local ports as needed. Two deferred tasks in the log are intentional fault injections.
 
 ```sh
 FIRESTORE_EMULATOR_HOST=127.0.0.1:18349 FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:19349 node scripts/test-reported-deletion.js

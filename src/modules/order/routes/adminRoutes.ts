@@ -356,7 +356,7 @@ router.get('/reports', authMiddleware, adminMiddleware, listAdminReports);
  *         description: Firestore report document ID.
  *     responses:
  *       200:
- *         description: Report and listing details, including deletion time and available photo count
+ *         description: Report and current listing details or a removed-by-seller outcome
  *       400:
  *         description: Report ID is required
  *       401:
@@ -374,7 +374,7 @@ router.get('/reports/:reportId', authMiddleware, adminMiddleware, getAdminReport
  * @swagger
  * /api/admin/reports/{reportId}/photos/{index}:
  *   get:
- *     summary: Read a report photo by zero-based index
+ *     summary: Read a current listing photo by zero-based index
  *     tags: [Admin]
  *     security:
  *       - bearerAuth: []
@@ -423,13 +423,9 @@ router.get('/reports/:reportId/photos/:index', authMiddleware, adminMiddleware, 
  *                 example: Reviewing seller history before action.
  *               expected:
  *                 type: object
- *                 required: [updatedAt, deleted]
+ *                 required: [updatedAt]
  *                 properties:
  *                   updatedAt: { type: string, format: date-time }
- *                   deleted: { type: boolean }
- *               retainForAppeal:
- *                 type: boolean
- *                 description: Keep deleted listing evidence for an appeal until expiry. Requires a note at closure.
  *     responses:
  *       200:
  *         description: Report updated
