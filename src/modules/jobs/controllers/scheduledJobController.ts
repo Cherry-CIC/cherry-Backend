@@ -14,23 +14,30 @@ export const runScheduledJobs = async (
   _req: Request,
   res: Response,
 ): Promise<void> => {
-  try {
-    const cleanup = new ListingCleanup(firestore);
-    const [general, photos, reports] = await Promise.allSettled([
-      scheduledJobService.runDueJobs(),
-      cleanup.runDue(),
-      cleanup.expireReports(),
-    ]);
-    if (general.status === 'rejected') throw general.reason;
-    if (photos.status === 'rejected' || reports.status === 'rejected') {
-      throw new Error('Listing clean-up or report expiry failed');
+  const cleanup = new ListingCleanup(firestore);
+  const [general, photos, reports] = await Promise.allSettled([
+    scheduledJobService.runDueJobs(),
+    cleanup.runDue(),
+    cleanup.expireReports(),
+  ]);
+  const passes = { general, listingCleanup: photos, reportExpiry: reports };
+  const failedPasses: string[] = [];
+  for (const [name, result] of Object.entries(passes)) {
+    if (result.status === 'rejected') {
+      failedPasses.push(name);
+      console.error('Scheduled job pass failed', name, result.reason);
     }
-    res.status(200).json({ success: true, data: general.value });
-  } catch (error) {
-    console.error('Scheduled job runner failed:', error);
+  }
+
+  const data = general.status === 'fulfilled' ? general.value : null;
+  if (failedPasses.length) {
     res.status(500).json({
       success: false,
       message: 'Scheduled job runner failed',
+      failedPasses,
+      data,
     });
+    return;
   }
+  res.status(200).json({ success: true, data });
 };

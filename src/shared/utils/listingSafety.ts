@@ -48,34 +48,23 @@ export function assertOwner(data: { userId?: unknown }, uid: string): void {
     );
 }
 
-export function assertOwnedProductImages(images: string[], uid: string): void {
-  const prefix = `products/${uid}/`;
-
-  for (const image of images) {
-    try {
-      const url = new URL(image);
-      let objectPath: string | undefined;
-
-      if (url.protocol === 'gs:') {
-        objectPath = decodeURIComponent(url.pathname.slice(1));
-      } else if (url.hostname === 'firebasestorage.googleapis.com') {
-        const match = url.pathname.match(/^\/v0\/b\/[^/]+\/o\/(.+)$/);
-        if (match) objectPath = decodeURIComponent(match[1]);
-      } else if (url.hostname === 'storage.googleapis.com') {
-        const parts = url.pathname.split('/').filter(Boolean);
-        if (parts.length > 1) {
-          objectPath = decodeURIComponent(parts.slice(1).join('/'));
-        }
-      }
-
-      if (!objectPath || !objectPath.startsWith(prefix)) throw new Error();
-    } catch {
-      throw new ListingSafetyError(
-        400,
-        'LISTING_MEDIA_NOT_OWNED',
-        'Listing images must belong to the authenticated seller.',
-      );
-    }
+export function assertOwnedProductImages(
+  images: string[],
+  uid: string,
+  bucket = process.env.FIREBASE_STORAGE_BUCKET,
+): void {
+  if (!bucket) throw new Error('Missing listing storage bucket');
+  if (
+    images.some(
+      (image) =>
+        !/^(https|gs):\/\//i.test(image) || !photoPath(image, uid, bucket),
+    )
+  ) {
+    throw new ListingSafetyError(
+      400,
+      'LISTING_MEDIA_NOT_OWNED',
+      'Listing images must belong to the authenticated seller.',
+    );
   }
 }
 
@@ -102,7 +91,13 @@ export function photoPath(
   bucket: string,
 ): string | null {
   try {
+    // URL normalises raw and encoded dot segments before exposing pathname.
+    const raw = value.split(/[?#]/, 1)[0];
+    if (raw.includes('\\') || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(raw))
+      return null;
     const url = new URL(value);
+    // Recognise legacy HTTP references when checking for shared objects.
+    if (!['gs:', 'https:', 'http:'].includes(url.protocol)) return null;
     const parts =
       url.protocol === 'gs:'
         ? [url.hostname, url.pathname.slice(1)]
@@ -115,7 +110,7 @@ export function photoPath(
     const path = decodeURIComponent(parts[1]);
     if (
       (owner !== null && (!owner || !path.startsWith(`products/${owner}/`))) ||
-      !/^products\/[^/]+\/[^/]+$/.test(path) ||
+      !/^products\/[^/]+\//.test(path) ||
       path.split('/').some((p) => !p || p === '.' || p === '..')
     )
       return null;

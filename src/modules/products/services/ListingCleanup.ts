@@ -1,5 +1,4 @@
 import { getStorage } from 'firebase-admin/storage';
-import { FieldValue } from 'firebase-admin/firestore';
 import {
   ListingSafetyError,
   photoPath,
@@ -83,16 +82,28 @@ export class ListingCleanup {
           .get();
         const batch = this.db.batch();
         for (const like of likes.docs) batch.delete(like.ref);
+        const deferred: string[] = [];
         for (const path of task.get('paths') as string[]) {
-          if (shared.has(path)) continue;
+          if (shared.has(path)) {
+            // The last reference may belong to another seller. Only this
+            // owner's task can remove the object once it is no longer shared.
+            deferred.push(path);
+            continue;
+          }
           await this.removeOriginal(path, task.createTime.toMillis());
         }
-        if (likes.size < 450)
+        if (likes.size < 450 && !deferred.length)
           batch.delete(task.ref, { lastUpdateTime: task.updateTime });
         else
           batch.update(
             task.ref,
-            { paths: [], due: FieldValue.serverTimestamp() },
+            {
+              paths: deferred,
+              // Drain likes promptly, then recheck shared files once a day.
+              due: new Date(
+                now.getTime() + (likes.size === 450 ? 300000 : 86400000),
+              ),
+            },
             { lastUpdateTime: task.updateTime },
           );
         await batch.commit();

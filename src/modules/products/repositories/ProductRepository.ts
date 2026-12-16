@@ -90,6 +90,7 @@ export class ProductRepository {
   }
 
   async create(product: Product): Promise<Product> {
+    assertOwnedProductImages(product.product_images, product.userId);
     const ref = this.db.collection(this.collectionName).doc();
     const stored = {
       ...product,
@@ -250,13 +251,17 @@ export class ProductRepository {
         const related = reports.docs.filter(
           (r) => r.get('targetType') === 'product',
         );
+        // Roll back only seller withdrawal. Keep report writes and expiry on
+        // this compatible revision so admin cannot alter earlier withdrawals.
+        const paused = process.env.REPORTED_LISTING_DELETION_PAUSED === 'true';
         if (
           isModerationHidden(data) ||
           data.retentionHold === true ||
           related.some(
             (r) =>
               r.get('retentionHold') ||
-              !REPORT_STATUSES.includes(r.get('status')),
+              !REPORT_STATUSES.includes(r.get('status')) ||
+              (paused && !isClosed(r.get('status'))),
           )
         ) {
           throw new ListingSafetyError(

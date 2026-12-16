@@ -81,7 +81,7 @@ const router = Router();
  *           items:
  *             type: string
  *           description: Array of product image URLs
- *           example: ["https://example.com/smartphone1.jpg", "https://example.com/smartphone2.jpg"]
+ *           example: ["https://storage.googleapis.com/example.appspot.com/products/seller-1/item/photo.jpg"]
  *         donation:
  *           type: number
  *           description: Donation amount
@@ -717,7 +717,8 @@ router.get(
  *                 type: array
  *                 items:
  *                   type: string
- *                 example: ["https://example.com/smartphone1.jpg", "https://example.com/smartphone2.jpg"]
+ *                 description: Seller-owned photos under products/{uid}/ in the configured bucket.
+ *                 example: ["https://storage.googleapis.com/example.appspot.com/products/seller-1/item/photo.jpg"]
  *               donation:
  *                 type: number
  *                 example: 50.0

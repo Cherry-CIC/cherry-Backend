@@ -10,6 +10,7 @@ process.env.FIREBASE_STORAGE_BUCKET =
   process.env.FIREBASE_PROJECT_ID + '.appspot.com';
 process.env.FIREBASE_API_KEY = 'demo-key';
 process.env.NODE_ENV = 'production';
+process.env.REPORTED_LISTING_DELETION_PAUSED = 'false';
 require('ts-node/register/transpile-only');
 const { firestore: db } = require('../src/shared/config/firebaseConfig');
 const {
@@ -56,6 +57,48 @@ const save = (file, text) =>
     metadata: { contentType: 'image/jpeg' },
   });
 const later = () => new Date(Date.now() + 600000);
+
+async function checkRollback(sellerReportId) {
+  const original = await reports.detail(sellerReportId);
+  const active = await db.collection('products').add(listing);
+  const manual = await createReport(active.id);
+  process.env.REPORTED_LISTING_DELETION_PAUSED = 'true';
+  try {
+    await assert.rejects(remove(active.id), {
+      code: 'LISTING_REVIEW_REQUIRED',
+    });
+    assert.ok(await exists(active));
+    assert.equal((await reports.getById(manual.id)).status, 'open');
+    for (const status of ['rejected', 'resolved']) {
+      await assert.rejects(
+        reports.updateStatus(sellerReportId, status, 'admin', 'Late note'),
+        {
+          code: 'REPORT_CLOSED',
+        },
+      );
+    }
+    assert.deepEqual(await reports.detail(sellerReportId), original);
+    const decision = await reports.updateStatus(
+      manual.id,
+      'rejected',
+      'admin',
+      'Decision',
+      {
+        updatedAt: manual.updatedAt.toISOString(),
+      },
+    );
+    assert.equal(decision.message, undefined);
+    assert.equal(decision.reporterId, undefined);
+    assert.deepEqual(decision.purgeAt, threeMonthsAfter(decision.resolvedAt));
+    // Ordinary deletion and the worker still operate on the fallback revision.
+    await remove(active.id);
+    await jobs.runDue(later());
+    assert.ok(!(await exists(db.doc('listing_cleanup/' + active.id))));
+    return decision;
+  } finally {
+    process.env.REPORTED_LISTING_DELETION_PAUSED = 'false';
+  }
+}
 
 async function test() {
   const ref = await db.collection('products').add(listing);
@@ -162,6 +205,7 @@ async function test() {
     page.reports.find((r) => r.id === first.id).listing.state,
     'deleted',
   );
+  const rollbackDecision = await checkRollback(first.id);
   const limit = (await reports.getById(first.id)).purgeAt;
   await jobs.expireReports(new Date(limit.getTime() - 1));
   assert.ok(await exists(held));
@@ -169,6 +213,14 @@ async function test() {
   await jobs.expireReports(limit);
   assert.ok(await exists(held));
   assert.equal(await reports.getById(second.id), null);
+  await jobs.expireReports(new Date(rollbackDecision.purgeAt.getTime() - 1));
+  assert.ok(await reports.getById(rollbackDecision.id));
+  await jobs.expireReports(rollbackDecision.purgeAt);
+  assert.equal(await reports.getById(rollbackDecision.id), null);
+  console.log(
+    'Passed rollback protections, manual closure and expiry after resuming',
+  );
+
   await held.update({ retentionHold: false });
   await jobs.expireReports((await reports.getById(first.id)).purgeAt);
   assert.ok(!(await exists(held)));
@@ -208,7 +260,7 @@ async function test() {
     'Passed manual closure, concurrent edit protection, reopening and expiry',
   );
 
-  const path = 'products/owner/test.jpg';
+  const path = 'products/owner/album/nested/test.jpg';
   const original = bucket.file(path);
   await save(original, 'original');
   const url =
@@ -219,10 +271,23 @@ async function test() {
     '?token=abc';
   const alias = 'gs://' + bucket.name + '/' + path;
   const item = { ...listing, product_images: [url, alias] };
-  const other = await db.collection('products').add(item);
+  await assert.rejects(products.create({ ...item, userId: 'other' }), {
+    code: 'LISTING_MEDIA_NOT_OWNED',
+  });
+  const other = await db.collection('products').add(listing);
+  await products.update(other.id, { product_images: [url] }, 'owner');
+  const ownerTask = db.doc('listing_cleanup/' + other.id);
+  // A legacy listing owned by someone else can reference the same object.
+  const manyLikes = db.batch();
+  for (let i = 0; i < 451; i++) {
+    manyLikes.create(db.collection('user_likes').doc(), {
+      productId: other.id,
+    });
+  }
+  await manyLikes.commit();
   const shared = await db
     .collection('products')
-    .add({ ...listing, product_images: [alias] });
+    .add({ ...listing, userId: 'other', product_images: [alias] });
   const reported = await createReport(other.id);
   assert.equal(
     (await reports.photo(reported.id, 0)).bytes.toString(),
@@ -234,11 +299,39 @@ async function test() {
     (await db.doc('listing_cleanup/' + other.id).get()).get('paths'),
     [path],
   );
-  await jobs.runDue(later());
+  const firstPass = later();
+  await jobs.runDue(firstPass);
+  const pending = await ownerTask.get();
+  assert.deepEqual(pending.get('paths'), [path]);
+  assert.ok(pending.get('due').toMillis() > firstPass.getTime());
+  const remainingLikes = db
+    .collection('user_likes')
+    .where('productId', '==', other.id);
+  assert.equal((await remainingLikes.get()).size, 1);
+  await jobs.runDue(pending.get('due').toDate());
+  const deferred = await ownerTask.get();
+  assert.deepEqual(deferred.get('paths'), [path]);
+  assert.ok(deferred.get('due').toMillis() > pending.get('due').toMillis());
+  assert.equal((await remainingLikes.get()).size, 0);
   assert.ok((await original.exists())[0]);
-  const like = await db.collection('user_likes').add({ productId: shared.id });
-  await remove(shared.id);
-  const task = db.doc('listing_cleanup/' + shared.id);
+  await service.deleteProduct(shared.id, 'other');
+  assert.deepEqual(
+    (await db.doc('listing_cleanup/' + shared.id).get()).get('paths'),
+    [],
+  );
+  await jobs.runDue(deferred.get('due').toDate());
+  assert.ok(!(await exists(ownerTask)));
+  assert.ok(!(await original.exists())[0]);
+  console.log(
+    'Passed nested admin photo, cross-owner sharing, 451 likes and eventual removal',
+  );
+
+  await save(original, 'retry');
+  const retry = await products.create(item);
+  const like = await db.collection('user_likes').add({ productId: retry.id });
+  await remove(retry.id);
+  const task = db.doc('listing_cleanup/' + retry.id);
+  assert.deepEqual((await task.get()).get('paths'), [path]);
   await assert.rejects(products.create(item), {
     code: 'LISTING_MEDIA_PENDING',
   });
@@ -271,9 +364,16 @@ async function test() {
 
   await save(original, 'reused');
   const replacement = await products.create(item);
+  const sameOwner = await products.create(item);
   await remove(replacement.id);
-  await save(original, 'replacement');
   await jobs.runDue(later());
+  const retryAt = (await db.doc('listing_cleanup/' + replacement.id).get()).get(
+    'due',
+  );
+  assert.ok((await original.exists())[0]);
+  await remove(sameOwner.id);
+  await save(original, 'replacement');
+  await jobs.runDue(retryAt.toDate());
   assert.equal((await original.download())[0].toString(), 'replacement');
   const last = await products.create(item);
   const finalReport = await createReport(last.id);

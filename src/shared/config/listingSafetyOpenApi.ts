@@ -28,7 +28,8 @@ export const listingSafetySchemas = {
         maxItems: 10,
         uniqueItems: true,
         items: { type: 'string', format: 'uri' },
-        description: 'Ordered image URLs. First photo is the main image.',
+        description:
+          'Ordered HTTPS URLs under products/{uid}/ in the configured bucket. The first photo is the main image.',
       },
     },
   },

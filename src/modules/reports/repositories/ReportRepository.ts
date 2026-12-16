@@ -283,7 +283,13 @@ export class ReportRepository {
           : {}),
       };
       if (closed && (!isClosed(data.status) || data.targetType !== 'product')) {
-        updates.resolvedAt = FieldValue.serverTimestamp();
+        if (data.targetType === 'product') {
+          const resolvedAt = new Date();
+          updates.resolvedAt = resolvedAt;
+          updates.purgeAt = threeMonthsAfter(resolvedAt);
+        } else {
+          updates.resolvedAt = FieldValue.serverTimestamp();
+        }
         updates.resolvedBy = adminId;
       } else if (!closed) {
         updates.resolvedAt = FieldValue.delete();
@@ -297,7 +303,6 @@ export class ReportRepository {
           });
           updates.purgeAt = FieldValue.delete();
         } else if (!isClosed(data.status)) {
-          updates.purgeAt = threeMonthsAfter(new Date());
           const listing = await transaction.get(
             this.db.collection('products').doc(data.targetId),
           );
