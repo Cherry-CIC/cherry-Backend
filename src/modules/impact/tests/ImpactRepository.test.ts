@@ -116,11 +116,37 @@ describe('ImpactRepository', () => {
     );
   });
 
+  it.each(['id', 'firebaseUid'])(
+    'rejects a conflicting canonical %s without writing any profile',
+    async (field) => {
+      const profile = fakeDoc('user-A', { [field]: 'user-B' });
+      const ref = {
+        get: jest.fn().mockResolvedValue(profile),
+        update: jest.fn(),
+        set: jest.fn(),
+        create: jest.fn(),
+      };
+      mockDoc.mockReturnValue(ref);
+      mockWhere.mockReturnValue({
+        limit: jest.fn().mockReturnValue({
+          get: jest.fn().mockResolvedValue({ docs: [] }),
+        }),
+      });
+
+      await expect(
+        new ImpactRepository().setVisibilityForUser('user-A', false),
+      ).rejects.toThrow('Conflicting profile identity');
+      expect(ref.update).not.toHaveBeenCalled();
+      expect(ref.set).not.toHaveBeenCalled();
+      expect(ref.create).not.toHaveBeenCalled();
+    },
+  );
+
   it('creates a canonical user profile record with id when none exists yet', async () => {
-    const mockSet = jest.fn().mockResolvedValue(undefined);
+    const mockCreate = jest.fn().mockResolvedValue(undefined);
     mockDoc.mockReturnValue({
       get: jest.fn().mockResolvedValue({ exists: false, data: () => undefined }),
-      set: mockSet,
+      create: mockCreate,
     });
     mockWhere.mockReturnValue({
       limit: jest.fn().mockReturnValue({
@@ -130,13 +156,12 @@ describe('ImpactRepository', () => {
 
     await new ImpactRepository().setVisibilityForUser('user-A', false);
 
-    expect(mockSet).toHaveBeenCalledWith(
+    expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'user-A',
         firebaseUid: 'user-A',
         impactVisibleOnProfile: false,
       }),
-      { merge: true },
     );
   });
 });

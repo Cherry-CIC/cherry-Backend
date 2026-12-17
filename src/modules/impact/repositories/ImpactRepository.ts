@@ -80,14 +80,15 @@ export class ImpactRepository {
 
     if (canonicalDoc.exists) {
       const data = (canonicalDoc.data() ?? {}) as Record<string, unknown>;
-      if (!hasConflictingIdentity(data, userId)) {
-        updates.push(
-          users.doc(userId).update({
-            impactVisibleOnProfile: visibleOnProfile,
-            updatedAt: FieldValue.serverTimestamp(),
-          }),
-        );
+      if (hasConflictingIdentity(data, userId)) {
+        throw new Error('Conflicting profile identity');
       }
+      updates.push(
+        users.doc(userId).update({
+          impactVisibleOnProfile: visibleOnProfile,
+          updatedAt: FieldValue.serverTimestamp(),
+        }),
+      );
     }
 
     for (const doc of linkedSnapshot.docs) {
@@ -106,15 +107,13 @@ export class ImpactRepository {
     }
 
     if (updates.length === 0) {
-      await users.doc(userId).set(
-        {
-          id: userId,
-          firebaseUid: userId,
-          impactVisibleOnProfile: visibleOnProfile,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
+      // Never overwrite a profile created between the lookup and this write.
+      await users.doc(userId).create({
+        id: userId,
+        firebaseUid: userId,
+        impactVisibleOnProfile: visibleOnProfile,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
       return visibleOnProfile;
     }
 
