@@ -90,6 +90,73 @@ describe('calculateImpact', () => {
 
     expect(calculateImpact(orders, 'A').total.total).toBe(0);
   });
+
+  it('counts a self-purchase order only once in the combined total', () => {
+    const selfOrder = makeOrder({
+      id: 'self-order-1',
+      userId: 'A',
+      sellerId: 'A',
+      charityId: 'wateraid',
+      productAmount: 1000,
+    });
+
+    const result = calculateImpact([selfOrder, selfOrder], 'A');
+
+    expect(result.bought).toEqual({
+      total: 1000,
+      byCharity: [{ charityId: 'wateraid', amount: 1000 }],
+    });
+    expect(result.sold).toEqual({
+      total: 1000,
+      byCharity: [{ charityId: 'wateraid', amount: 1000 }],
+    });
+    expect(result.total).toEqual({
+      total: 1000,
+      byCharity: [{ charityId: 'wateraid', amount: 1000 }],
+    });
+  });
+
+  it('skips orders with invalid amounts or missing charityId without producing NaN', () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const orders = [
+      makeOrder({ id: 'valid-1', userId: 'A', sellerId: 'B', charityId: 'wateraid', productAmount: 1500 }),
+      makeOrder({
+        id: 'bad-amount',
+        userId: 'A',
+        sellerId: 'B',
+        charityId: 'wateraid',
+        productAmount: undefined as unknown as number,
+      }),
+      makeOrder({
+        id: 'negative-amount',
+        userId: 'A',
+        sellerId: 'B',
+        charityId: 'wateraid',
+        productAmount: -500,
+      }),
+      makeOrder({
+        id: 'missing-charity',
+        userId: 'A',
+        sellerId: 'B',
+        charityId: '   ',
+        productAmount: 2000,
+      }),
+    ];
+
+    const result = calculateImpact(orders, 'A');
+
+    expect(result.total).toEqual({
+      total: 1500,
+      byCharity: [{ charityId: 'wateraid', amount: 1500 }],
+    });
+    expect(warnSpy).toHaveBeenCalledWith('Skipping order with invalid impact fields', {
+      orderId: 'bad-amount',
+    });
+    expect(warnSpy).toHaveBeenCalledWith('Skipping order with invalid impact fields', {
+      orderId: 'missing-charity',
+    });
+    warnSpy.mockRestore();
+  });
 });
 
 describe('countsTowardsImpact', () => {
@@ -102,8 +169,10 @@ describe('countsTowardsImpact', () => {
     expect(countsTowardsImpact(makeOrder({ buyerConfirmedReceived: undefined, status: 'shipped' }))).toBe(false);
   });
 
-  it('does not count disputed orders', () => {
+  it('does not count disputed orders, including resolved disputes without outcome metadata', () => {
     expect(countsTowardsImpact(makeOrder({ buyerDisputeStatus: 'raised' }))).toBe(false);
+    expect(countsTowardsImpact(makeOrder({ buyerDisputeStatus: 'in_progress' }))).toBe(false);
+    expect(countsTowardsImpact(makeOrder({ buyerDisputeStatus: 'resolved' }))).toBe(false);
   });
 
   it('does not count refunded or failed payments', () => {
