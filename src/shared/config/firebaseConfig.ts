@@ -28,6 +28,7 @@ if (process.env.NODE_ENV === 'production') {
   if (!admin.apps.length) {
     // @ts-ignore
     initializeApp({
+      storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
       credential: cert({
         type: process.env.FIREBASE_TYPE,
         project_id: process.env.FIREBASE_PROJECT_ID,

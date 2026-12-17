@@ -602,6 +602,8 @@ describe('ProductService pagination', () => {
     existing.product_images = [
       'https://firebasestorage.googleapis.com/v0/b/cherry.appspot.com/o/products%2Fuser-1%2Fkeep.jpg?alt=media',
       'https://firebasestorage.googleapis.com/v0/b/cherry.appspot.com/o/products%2Fuser-1%2Fremove.jpg?alt=media',
+      'gs://cherry.appspot.com/products/user-1/keep.jpg',
+      'gs://cherry.appspot.com/products/user-1/remove%20literal.jpg',
       'https://example.com/external.jpg',
     ];
     const updated = { ...existing, product_images: [existing.product_images[0]] };
@@ -636,7 +638,10 @@ describe('ProductService pagination', () => {
       { product_images: [existing.product_images[0]] },
       'user-1',
     );
-    expect(deleteCalls).toEqual(['products/user-1/remove.jpg']);
+    expect(deleteCalls).toEqual([
+      'products/user-1/remove.jpg',
+      'products/user-1/remove%20literal.jpg',
+    ]);
   });
 
   it.each(['active', 'unlisted'] as const)(
@@ -661,25 +666,12 @@ describe('ProductService pagination', () => {
     },
   );
 
-  it('deletes owned listing media after a safe product deletion', async () => {
-    const product = createProduct('product-1', '2026-07-13T10:00:00.000Z');
-    product.product_images = [
-      'https://firebasestorage.googleapis.com/v0/b/cherry.appspot.com/o/products%2Fuser-1%2Fold.jpg?alt=media',
-      'https://example.com/not-owned.jpg',
-    ];
-    const deleteCalls: string[] = [];
+  it('leaves clean-up to the committed deletion without reading stale photos', async () => {
     const productRepo = {
-      getById: jest.fn().mockResolvedValue(product),
+      getById: jest.fn(),
       changeAvailability: jest.fn().mockResolvedValue(null),
     };
-    const bucket = {
-      name: 'cherry.appspot.com',
-      file: jest.fn((path: string) => ({
-        delete: jest.fn().mockImplementation(async () => {
-          deleteCalls.push(path);
-        }),
-      })),
-    };
+    const bucket = { file: jest.fn() };
     const service = new ProductService(
       productRepo as any,
       productLikeRepo,
@@ -688,16 +680,16 @@ describe('ProductService pagination', () => {
       postageSizeRepo,
       bucket,
     );
-
-    await expect(service.deleteProduct('product-1', 'user-1')).resolves.toBe(true);
+    await expect(service.deleteProduct('product-1', 'user-1')).resolves.toBe(
+      true,
+    );
     expect(productRepo.changeAvailability).toHaveBeenCalledWith(
       'product-1',
       'user-1',
       'delete',
     );
-    expect(deleteCalls).toEqual([
-      'products/user-1/old.jpg',
-    ]);
+    expect(productRepo.getById).not.toHaveBeenCalled();
+    expect(bucket.file).not.toHaveBeenCalled();
   });
 
   it('does not delete media when the product deletion fails', async () => {

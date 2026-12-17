@@ -15,7 +15,9 @@ export const REPORT_STATUSES: ReportStatus[] = [
 
 export interface Report {
   id: string;
-  reporterId: string;
+  reporterId?: string;
+  resolution?: 'removed_by_seller';
+  purgeAt?: Date;
   targetType: ReportTargetType;
   targetId: string;
   reason: string;
@@ -26,4 +28,14 @@ export interface Report {
   resolvedBy?: string;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export const isClosed = (status: unknown) =>
+  status === 'resolved' || status === 'rejected';
+
+export function threeMonthsAfter(date: Date): Date {
+  const end = new Date(date);
+  end.setUTCMonth(date.getUTCMonth() + 4, 0);
+  end.setUTCDate(Math.min(date.getUTCDate(), end.getUTCDate()));
+  return end;
 }

@@ -11,6 +11,7 @@ import {
 } from '../../../disputes/DisputeAdminController';
 import {
 	getAdminReport,
+	getAdminReportPhoto,
 	listAdminReports,
 	updateAdminReportStatus,
 } from '../../reports/controllers/reportController';
@@ -355,7 +356,7 @@ router.get('/reports', authMiddleware, adminMiddleware, listAdminReports);
  *         description: Firestore report document ID.
  *     responses:
  *       200:
- *         description: Report fetched
+ *         description: Report and current listing details or a removed-by-seller outcome
  *       400:
  *         description: Report ID is required
  *       401:
@@ -368,6 +369,24 @@ router.get('/reports', authMiddleware, adminMiddleware, listAdminReports);
  *         description: Failed to fetch report
  */
 router.get('/reports/:reportId', authMiddleware, adminMiddleware, getAdminReport);
+
+/**
+ * @swagger
+ * /api/admin/reports/{reportId}/photos/{index}:
+ *   get:
+ *     summary: Read a current listing photo by zero-based index
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - { in: path, name: reportId, required: true, schema: { type: string } }
+ *       - { in: path, name: index, required: true, schema: { type: integer, minimum: 0 } }
+ *     responses:
+ *       200: { description: Private image bytes }
+ *       403: { description: Admin access required }
+ *       404: { description: Photo unavailable }
+ */
+router.get('/reports/:reportId/photos/:index', authMiddleware, adminMiddleware, getAdminReportPhoto);
 
 /**
  * @swagger
@@ -402,9 +421,16 @@ router.get('/reports/:reportId', authMiddleware, adminMiddleware, getAdminReport
  *                 type: string
  *                 maxLength: 2000
  *                 example: Reviewing seller history before action.
+ *               expected:
+ *                 type: object
+ *                 required: [updatedAt]
+ *                 properties:
+ *                   updatedAt: { type: string, format: date-time }
  *     responses:
  *       200:
  *         description: Report updated
+ *       409:
+ *         description: Refresh the changed report before saving
  *       400:
  *         description: Invalid report status update
  *       401:
