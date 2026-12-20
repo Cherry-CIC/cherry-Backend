@@ -3,6 +3,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { gbpToPence } from '../../../shared/utils/money';
 import { FulfillmentJob } from '../model/FulfillmentJob';
 import { Order } from '../model/Order';
+import { reserveCharityRequest } from '../../charities/repositories/charityRequests';
 
 const PAYMENT_RESERVATION_MS = 15 * 60 * 1000;
 const FULFILLMENT_LEASE_MS = 10 * 60 * 1000;
@@ -42,6 +43,7 @@ export type CreatePendingOrderInput = Pick<
   | 'userId'
   | 'sellerId'
   | 'charityId'
+  | 'charityRequestId'
   | 'email'
   | 'productAmount'
   | 'shippingFee'
@@ -128,6 +130,17 @@ export class OrderRepository {
         throw new Error('Product price changed');
       }
 
+      // Resolve the beneficiary in the stock transaction, before any expired
+      // reservations are written. Ordinary checkout performs no extra reads.
+      const approvedCharity = input.charityRequestId
+        ? await reserveCharityRequest(
+            transaction,
+            input.charityRequestId,
+            input,
+            productData,
+            orderId,
+          )
+        : undefined;
       const now = new Date();
       let activeReservations = 0;
       pendingOrders.docs.forEach((pendingOrder) => {
@@ -151,6 +164,7 @@ export class OrderRepository {
       const paymentExpiresAt = new Date(now.getTime() + PAYMENT_RESERVATION_MS);
       const orderData = removeUndefinedValues({
         ...input,
+        ...approvedCharity,
         paymentStatus: 'pending' as const,
         status: 'pending_payment' as const,
         shipmentStatus: 'pending' as const,

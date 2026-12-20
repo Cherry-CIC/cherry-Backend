@@ -42,6 +42,8 @@ export interface Order {
   userId: string;
   sellerId: string;
   charityId: string;
+  originalCharityId?: string;
+  charityRequestId?: string;
   email: string;
   productAmount: number;
   shippingFee: number;

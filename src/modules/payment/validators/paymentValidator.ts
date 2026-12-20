@@ -26,6 +26,10 @@ const pickupPointSchema = Joi.object({
 });
 
 export const createPaymentIntentValidator = Joi.object({
+  charityRequestId: Joi.string().uuid({ version: 'uuidv4' }),
+  // A client must use the approval ID. Never silently charge for another charity.
+  charityId: Joi.forbidden(),
+  requestedCharityId: Joi.forbidden(),
   productId: Joi.string().trim().required(),
   shippingMethodId: Joi.string().trim().required(),
   pickupPointId: Joi.string().trim().pattern(/^\d+$/).required(),

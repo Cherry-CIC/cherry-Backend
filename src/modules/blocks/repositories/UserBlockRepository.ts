@@ -49,14 +49,18 @@ export class UserBlockRepository {
     }
   }
 
-  async isBlocked(blockerId: string, blockedUserId: string): Promise<boolean> {
+  async isBlocked(
+    blockerId: string,
+    blockedUserId: string,
+    tx?: FirebaseFirestore.Transaction,
+  ): Promise<boolean> {
     const collection = this.db.collection('user_blocks');
-    const doc = await collection.doc(this.id(blockerId, blockedUserId)).get();
+    const ref = collection.doc(this.id(blockerId, blockedUserId));
+    const doc = await (tx ? tx.get(ref) : ref.get());
     if (doc.exists) return true;
 
-    const legacyDoc = await collection
-      .doc(this.legacyId(blockerId, blockedUserId))
-      .get();
+    const legacyRef = collection.doc(this.legacyId(blockerId, blockedUserId));
+    const legacyDoc = await (tx ? tx.get(legacyRef) : legacyRef.get());
     const legacy = legacyDoc.exists ? legacyDoc.data() : null;
     return (
       legacy?.blockerId === blockerId && legacy?.blockedUserId === blockedUserId

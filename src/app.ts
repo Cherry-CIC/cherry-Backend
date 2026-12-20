@@ -47,6 +47,7 @@ app.use(express.json({
 }));
 import productRoutes from './modules/products/routes/productRoutes';
 import categoryRoutes from './modules/categories/routes/categoryRoutes';
+import charityRequestRoutes from './modules/charities/routes/charityRequestRoutes';
 import charityRoutes from './modules/charities/routes/charityRoutes';
 import authRoutes from './modules/auth/routes/authRoutes';
 import userRoutes from './modules/users/routes/userRoutes';
@@ -64,6 +65,7 @@ import scheduledJobRoutes from './modules/jobs/routes/scheduledJobRoutes';
 app.use('/api/products', productRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/charities', charityRoutes);
+app.use('/api/charity-requests', charityRequestRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/payment', paymentRoutes);

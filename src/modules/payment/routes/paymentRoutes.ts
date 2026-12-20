@@ -21,10 +21,11 @@ const router = Router();
  *     description: >
  *       Creates a durable pending order before creating the PaymentIntent and returns its
  *       server-generated orderId. The server derives the buyer from authentication, seller
- *       and charity from the product record, and all amounts from trusted product and
+ *       and original charity from the product record, and all amounts from trusted product and
  *       shipping data. The orderId and trusted participant IDs are attached to Stripe
  *       metadata. The client must use the returned orderId and paymentIntentId when
- *       confirming the order.
+ *       confirming the order. Use charityRequestId for an approved change. Direct
+ *       charityId and requestedCharityId values are rejected.
  *     tags: [Payment]
  *     security:
  *       - bearerAuth: []
@@ -46,6 +47,10 @@ const router = Router();
  *               productId:
  *                 type: string
  *                 example: "product-001"
+ *               charityRequestId:
+ *                 type: string
+ *                 format: uuid
+ *                 description: Optional seller approval for this buyer and item. Omit for the listed charity. Invalid or expired approvals fail before payment.
  *               shippingMethodId:
  *                 type: string
  *                 example: "3747"
@@ -150,6 +155,13 @@ const router = Router();
  *                       type: string
  *                       description: Server-generated ID of the durable pending order
  *                       example: "order-001"
+ *                     charityRequestId:
+ *                       type: string
+ *                       format: uuid
+ *                       description: Present only when an approval was used
+ *                     charityId:
+ *                       type: string
+ *                       description: Confirm this matches the approved charity before showing payment. Only returned for an approval.
  *                     paymentIntentId:
  *                       type: string
  *                     clientSecret:
