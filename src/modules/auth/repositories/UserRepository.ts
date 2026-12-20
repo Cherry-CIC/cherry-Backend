@@ -321,6 +321,12 @@ export class UserRepository {
       .where('userId', '==', firebaseUid)
       .get();
 
+    const requests = this.db.collection('charity_requests');
+    const [asBuyer, asSeller] = await Promise.all([
+      requests.where('buyerId', '==', firebaseUid).get(),
+      requests.where('sellerId', '==', firebaseUid).get(),
+    ]);
+
     const orderIds = ordersSnapshot.docs.map((doc) => doc.id);
     const soldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     const unsoldProductDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
@@ -379,6 +385,9 @@ export class UserRepository {
       ...likesSnapshot.docs.map((doc) => doc.ref),
       ...charityLikesSnapshot.docs.map((doc) => doc.ref),
       ...recommendedFeedsSnapshot.docs.map((doc) => doc.ref),
+      this.db.collection('charity_request_preferences').doc(firebaseUid),
+      ...asBuyer.docs.map((doc) => doc.ref),
+      ...asSeller.docs.map((doc) => doc.ref),
     ];
 
     for (const refs of chunk(deleteDocRefs, FIRESTORE_BATCH_LIMIT)) {

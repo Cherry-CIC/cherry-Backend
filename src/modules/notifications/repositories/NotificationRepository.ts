@@ -17,7 +17,10 @@ export type PushDeliveryStatus = 'pending' | 'sending' | 'sent';
 export class NotificationRepository {
   constructor(private readonly db = firestore) {}
 
-  async create(input: CreateNotificationInput): Promise<Notification> {
+  async create(
+    input: CreateNotificationInput,
+    tx?: FirebaseFirestore.Transaction,
+  ): Promise<Notification> {
     const { dedupeKey, ...notificationInput } = input;
     const ref = dedupeKey
       ? this.db.collection('notifications').doc(
@@ -31,7 +34,10 @@ export class NotificationRepository {
       createdAt,
       pushDeliveryStatus: 'pending' as PushDeliveryStatus,
     };
-    if (dedupeKey) {
+    if (tx) {
+      // The originating action and its inbox entry must commit together.
+      tx.create(ref, document);
+    } else if (dedupeKey) {
       try {
         await ref.create(document);
       } catch (error: any) {

@@ -17,6 +17,7 @@ import { OrderFulfillmentService } from '../../order/services/OrderFulfillmentSe
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
 
 export interface CreatePaymentSelection {
+  charityRequestId?: string;
   productId: string;
   shippingMethodId: string;
   pickupPointId: string;
@@ -133,6 +134,9 @@ export class PaymentService {
       userId: firebaseUid,
       sellerId: product.userId,
       charityId: product.charityId,
+      ...(selection.charityRequestId && {
+        charityRequestId: selection.charityRequestId,
+      }),
       email: user.email,
       productAmount,
       shippingFee,
@@ -157,7 +161,7 @@ export class PaymentService {
       firebaseUid,
       orderId,
       sellerId: product.userId,
-      charityId: product.charityId,
+      charityId: order.charityId,
       productId: selection.productId,
       shippingMethodId: shippingMethod.id,
       shippingMethodName: shippingMethod.name,
@@ -199,6 +203,10 @@ export class PaymentService {
     return {
       ...payment,
       orderId,
+      ...(selection.charityRequestId && {
+        charityRequestId: order.charityRequestId,
+        charityId: order.charityId,
+      }),
       productAmount,
       shippingFee,
       shippingNetFee,

@@ -47,11 +47,12 @@ export class CharityBlockRepository {
   async isBlocked(
     blockerId: string,
     blockedCharityId: string,
+    tx?: FirebaseFirestore.Transaction,
   ): Promise<boolean> {
-    const doc = await this.db
+    const ref = this.db
       .collection('charity_blocks')
-      .doc(this.id(blockerId, blockedCharityId))
-      .get();
+      .doc(this.id(blockerId, blockedCharityId));
+    const doc = await (tx ? tx.get(ref) : ref.get());
     return doc.exists;
   }
 

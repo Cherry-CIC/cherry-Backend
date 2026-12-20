@@ -26,10 +26,17 @@ export class PushNotificationService {
 
   async sendToUser(input: CreateNotificationInput): Promise<PushNotificationResult> {
     const notification = await this.notificationRepository.create(input);
-    const claimed = await this.notificationRepository.claimPushDelivery(notification.id);
+    return this.deliverStored(notification.id, input);
+  }
+
+  async deliverStored(
+    notificationId: string,
+    input: CreateNotificationInput,
+  ): Promise<PushNotificationResult> {
+    const claimed = await this.notificationRepository.claimPushDelivery(notificationId);
     if (!claimed) {
       return {
-        notificationId: notification.id,
+        notificationId,
         tokenCount: 0,
         sentCount: 0,
         removedTokenCount: 0,
@@ -50,7 +57,7 @@ export class PushNotificationService {
             body: input.body,
           },
           data: {
-            notificationId: notification.id,
+            notificationId,
             type: input.type,
             ...(input.data ?? {}),
           },
@@ -68,14 +75,14 @@ export class PushNotificationService {
           }
         }
       }
-      await this.notificationRepository.completePushDelivery(notification.id);
+      await this.notificationRepository.completePushDelivery(notificationId);
     } catch (error) {
-      await this.notificationRepository.resetPushDelivery(notification.id);
+      await this.notificationRepository.resetPushDelivery(notificationId);
       throw error;
     }
 
     return {
-      notificationId: notification.id,
+      notificationId,
       tokenCount: deviceTokens.length,
       sentCount,
       removedTokenCount,

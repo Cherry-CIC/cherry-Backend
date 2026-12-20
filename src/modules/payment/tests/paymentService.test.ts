@@ -126,7 +126,10 @@ describe('PaymentService', () => {
       paymentIntentId: 'pi_123',
       clientSecret: 'secret',
     });
-    mockCreatePendingOrder.mockResolvedValue({ id: 'order-1' });
+    mockCreatePendingOrder.mockResolvedValue({
+      id: 'order-1',
+      charityId: 'charity-1',
+    });
     mockAttachPaymentIntent.mockResolvedValue(undefined);
     mockReleasePendingOrder.mockResolvedValue(undefined);
     mockFinalizePendingOrder.mockResolvedValue(undefined);
@@ -134,13 +137,13 @@ describe('PaymentService', () => {
     mockProcessPaidOrder.mockResolvedValue({ completed: true });
   });
 
-  it('calculates the total from trusted product and shipping data', async () => {
-    const service = new PaymentService();
-
-    const result = await service.createPaymentIntentForUserByUid(
+  const charityRequestId = 'c92b539d-2f9f-4753-a5fd-53e340d7f842';
+  const createPayment = (requestId?: string) =>
+    new PaymentService().createPaymentIntentForUserByUid(
       'user-1',
       'allocated-order-id',
       {
+        ...(requestId ? { charityRequestId: requestId } : {}),
         productId: 'product-1',
         shippingMethodId: '3747',
         pickupPointId: '13127548',
@@ -168,6 +171,11 @@ describe('PaymentService', () => {
       },
     );
 
+  it('calculates the total from trusted product and shipping data', async () => {
+    const result = await createPayment();
+
+    expect(result).not.toHaveProperty('charityRequestId');
+    expect(result).not.toHaveProperty('charityId');
     expect(mockCreatePaymentIntentForUser).toHaveBeenCalledWith(
       'buyer@example.com',
       3149,
@@ -203,6 +211,43 @@ describe('PaymentService', () => {
         orderId: 'allocated-order-id',
       }),
     );
+  });
+
+  it('uses the approved charity from the pending order without changing the charge', async () => {
+    mockCreatePendingOrder.mockResolvedValueOnce({
+      id: 'allocated-order-id',
+      charityRequestId,
+      charityId: 'charity-2',
+    });
+
+    const result = await createPayment(charityRequestId);
+
+    expect(mockCreatePendingOrder).toHaveBeenCalledWith(
+      'allocated-order-id',
+      expect.objectContaining({ charityRequestId, charityId: 'charity-1' }),
+    );
+    expect(mockCreatePaymentIntentForUser).toHaveBeenCalledWith(
+      'buyer@example.com',
+      3149,
+      expect.objectContaining({ charityId: 'charity-2', totalAmount: '3149' }),
+    );
+    expect(result).toMatchObject({
+      charityRequestId,
+      charityId: 'charity-2',
+      productAmount: 2500,
+      shippingFee: 399,
+      securityFee: 250,
+      totalAmount: 3149,
+    });
+  });
+
+  it('stops before contacting Stripe if the approval has expired', async () => {
+    mockCreatePendingOrder.mockRejectedValueOnce(new Error('Approval expired'));
+
+    await expect(createPayment(charityRequestId)).rejects.toThrow(
+      'Approval expired',
+    );
+    expect(mockCreatePaymentIntentForUser).not.toHaveBeenCalled();
   });
 
   it('verifies a succeeded PaymentIntent and parses trusted metadata', async () => {
