@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { stripe } from '../../../shared/config/stripeConfig';
 import { PaymentRecordRepository } from '../repositories/PaymentRecordRepository';
-import { PaymentRecordInput } from '../model/PaymentRecord';
+import { PaymentRecordInput, PaymentRecordStatus } from '../model/PaymentRecord';
 import {
   CheckoutPaymentDetails,
   parseCheckoutPaymentIntent,
@@ -12,7 +12,7 @@ export type WebhookOutcome =
   | { action: 'ignored'; eventType: string }
   | {
       action: 'recorded';
-      status: 'paid' | 'flagged';
+      status: PaymentRecordStatus;
       paymentIntentId: string;
       orderId: string | null;
       flagReason: string | null;
@@ -98,6 +98,7 @@ export class StripeWebhookService {
       paymentIntentId: paymentIntent.id,
       orderId: result.orderId,
       flagReason: result.keptExistingPaid ? null : flagReason,
+      ...result.refund,
     };
   }
 

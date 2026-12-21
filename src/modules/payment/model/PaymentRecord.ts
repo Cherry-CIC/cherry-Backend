@@ -1,6 +1,7 @@
-// Stored in payments/{paymentIntentId} by the Stripe webhook. Amounts in pence.
-// 'flagged' = Stripe took the money but our checks failed; needs manual review.
-export type PaymentRecordStatus = 'paid' | 'flagged';
+// The complete payments/{paymentIntentId} record after the success webhook.
+// Buyer confirmation can write the refund fields first. Amounts are in pence.
+// Flagged payments, including unconfirmed refunds, need review.
+export type PaymentRecordStatus = 'paid' | 'flagged' | 'refunded';
 
 export interface PaymentRecord {
   paymentIntentId: string;
@@ -19,6 +20,9 @@ export interface PaymentRecord {
   charityProceeds: number | null;
   stripeFee: number | null;
   cherryRevenue: number | null;
+  stripeRefundId?: string;
+  stripeRefundStatus?: string | null;
+  refundedAt?: Date;
   stripeChargeId: string | null;
   stripeBalanceTransactionId: string | null;
   paidAt: Date;
@@ -30,5 +34,10 @@ export interface PaymentRecord {
 
 export type PaymentRecordInput = Omit<
   PaymentRecord,
-  'orderId' | 'firstReceivedAt' | 'updatedAt'
->;
+  | 'orderId'
+  | 'firstReceivedAt'
+  | 'updatedAt'
+  | 'stripeRefundId'
+  | 'stripeRefundStatus'
+  | 'refundedAt'
+> & { status: 'paid' | 'flagged' };

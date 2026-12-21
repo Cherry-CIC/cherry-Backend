@@ -8,7 +8,10 @@ const mockCreatePendingOrder = jest.fn();
 const mockAttachPaymentIntent = jest.fn();
 const mockReleasePendingOrder = jest.fn();
 const mockFinalizePendingOrder = jest.fn();
-const mockMarkPaymentRefunded = jest.fn();
+const mockRecordCheckoutRefund = jest.fn();
+const mockGetCheckoutRefundId = jest.fn();
+const mockCreateRefund = jest.fn();
+const mockRetrieveRefund = jest.fn();
 const mockGetOrderById = jest.fn();
 const mockProcessPaidOrder = jest.fn();
 
@@ -56,9 +59,7 @@ jest.mock('../../../shared/config/stripeConfig', () => ({
     paymentIntents: {
       retrieve: mockRetrievePaymentIntent,
     },
-    refunds: {
-      create: jest.fn(),
-    },
+    refunds: { create: mockCreateRefund, retrieve: mockRetrieveRefund },
   },
 }));
 
@@ -68,7 +69,8 @@ jest.mock('../../order/repositories/OrderRepository', () => ({
     attachPaymentIntent: mockAttachPaymentIntent,
     releasePendingOrder: mockReleasePendingOrder,
     finalizePendingOrder: mockFinalizePendingOrder,
-    markPaymentRefunded: mockMarkPaymentRefunded,
+    getCheckoutRefundId: mockGetCheckoutRefundId,
+    recordCheckoutRefund: mockRecordCheckoutRefund,
     getOrderById: mockGetOrderById,
   })),
   PendingOrderUnavailableError: class PendingOrderUnavailableError extends Error {
@@ -130,7 +132,8 @@ describe('PaymentService', () => {
     mockAttachPaymentIntent.mockResolvedValue(undefined);
     mockReleasePendingOrder.mockResolvedValue(undefined);
     mockFinalizePendingOrder.mockResolvedValue(undefined);
-    mockMarkPaymentRefunded.mockResolvedValue(undefined);
+    mockGetCheckoutRefundId.mockResolvedValue(undefined);
+    mockRecordCheckoutRefund.mockResolvedValue('refunded');
     mockProcessPaidOrder.mockResolvedValue({ completed: true });
   });
 
@@ -301,7 +304,16 @@ describe('PaymentService', () => {
     );
   });
 
+  const refund = {
+    id: 're_1',
+    payment_intent: 'pi_123',
+    amount: 3149,
+    currency: 'gbp',
+    status: 'succeeded',
+  };
+
   it('refunds a succeeded payment when its reservation is no longer usable', async () => {
+    mockCreateRefund.mockResolvedValue(refund);
     mockRetrievePaymentIntent.mockResolvedValue({
       id: 'pi_123',
       status: 'succeeded',
@@ -337,10 +349,45 @@ describe('PaymentService', () => {
       { payment_intent: 'pi_123' },
       { idempotencyKey: 'late-checkout-refund-pi_123' },
     );
-    expect(mockMarkPaymentRefunded).toHaveBeenCalledWith(
+    expect(mockRecordCheckoutRefund).toHaveBeenCalledWith(
       'order-1',
       'pi_123',
+      refund,
     );
     expect(mockProcessPaidOrder).not.toHaveBeenCalled();
   });
+
+  const payment = {
+    orderId: 'order-1',
+    paymentIntentId: 'pi_123',
+    totalAmount: 3149,
+  };
+
+  it('retrieves a previous refund on retry without requesting a second one', async () => {
+    mockGetCheckoutRefundId.mockResolvedValue('re_1');
+    mockRetrieveRefund.mockResolvedValue(refund);
+
+    await expect(
+      new PaymentService().refundUnavailablePayment(payment),
+    ).resolves.toBe('refunded');
+
+    expect(mockRetrieveRefund).toHaveBeenCalledWith('re_1');
+    expect(mockCreateRefund).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { amount: 100 },
+    { currency: 'eur' },
+    { payment_intent: 'pi_other' },
+  ])(
+    'refuses to record a partial or mismatched refund %j',
+    async (overrides) => {
+      mockCreateRefund.mockResolvedValue({ ...refund, ...overrides });
+
+      await expect(
+        new PaymentService().refundUnavailablePayment(payment),
+      ).rejects.toThrow('Expected a full refund');
+      expect(mockRecordCheckoutRefund).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -425,33 +425,93 @@ export class OrderRepository {
     return result;
   }
 
-  async markPaymentRefunded(
+  async getCheckoutRefundId(paymentIntentId: string, orderId: string) {
+    const ref = firestore.collection('payments').doc(paymentIntentId);
+    const payment = (await ref.get()).data();
+    if (payment?.orderId && payment.orderId !== orderId) {
+      throw new Error('Payment belongs to a different order');
+    }
+    return typeof payment?.stripeRefundId === 'string'
+      ? payment.stripeRefundId
+      : undefined;
+  }
+
+  async recordCheckoutRefund(
     orderId: string,
     paymentIntentId: string,
-  ): Promise<void> {
+    refund: {
+      id: string;
+      status: string | null;
+      amount: number;
+      currency: string;
+    },
+  ): Promise<'refunded' | 'failed' | 'pending'> {
     const orderRef = firestore.collection('orders').doc(orderId);
-    await firestore.runTransaction(async (transaction) => {
-      const orderDoc = await transaction.get(orderRef);
-      if (!orderDoc.exists) {
-        throw new Error('Order not found while recording refund');
-      }
-
-      const orderData = orderDoc.data()!;
-      if (orderData.paymentIntentId !== paymentIntentId) {
+    const paymentRef = firestore.collection('payments').doc(paymentIntentId);
+    return firestore.runTransaction(async (transaction) => {
+      const [orderDoc, paymentDoc] = await Promise.all([
+        transaction.get(orderRef),
+        transaction.get(paymentRef),
+      ]);
+      const order = orderDoc.data();
+      const payment = paymentDoc.data();
+      if (
+        !order ||
+        order.paymentIntentId !== paymentIntentId ||
+        (payment?.orderId && payment.orderId !== orderId) ||
+        (payment?.stripeRefundId && payment.stripeRefundId !== refund.id)
+      ) {
         throw new Error('Refund does not match order payment');
       }
-      if (orderData.paymentStatus === 'refunded') {
-        return;
-      }
-      if (!['expired', 'failed', 'cancelled'].includes(orderData.status)) {
+      if (
+        !['expired', 'failed', 'cancelled'].includes(order.status) ||
+        order.paymentStatus === 'succeeded' ||
+        order.paidAt
+      ) {
         throw new Error('Only unavailable orders can be marked refunded');
       }
 
+      // A stale pending response cannot undo success. A later failure for
+      // this same refund takes precedence even if an old success is retried.
+      const terminalFailure = (status: string | null) =>
+        status === 'failed' || status === 'canceled';
+      if (terminalFailure(payment?.stripeRefundStatus)) return 'failed';
+      const failed = terminalFailure(refund.status);
+      if (payment?.status === 'refunded' && !failed) return 'refunded';
+
+      const now = new Date();
+      const confirmed = refund.status === 'succeeded';
+      const reporting = {
+        charityProceeds: 0,
+        cherryRevenue: null,
+        updatedAt: now,
+        ...(confirmed && { refundedAt: order.refundedAt ?? now }),
+        ...(failed && order.refundedAt && { refundedAt: FieldValue.delete() }),
+      };
+      // Link the audit record only. A payment lock denotes a completed sale.
+      // The success webhook fills in the original charge and fee details.
+      const audit = {
+        paymentIntentId,
+        orderId,
+        amount: refund.amount,
+        currency: refund.currency,
+        firstReceivedAt: payment?.firstReceivedAt ?? now,
+        stripeRefundId: refund.id,
+        stripeRefundStatus: refund.status ?? null,
+        status: confirmed ? 'refunded' : 'flagged',
+        flagReason: confirmed
+          ? null
+          : 'Checkout refund ' + (refund.status ?? 'unconfirmed'),
+        ...reporting,
+      };
+      if (payment) transaction.update(paymentRef, audit);
+      else transaction.set(paymentRef, audit, { merge: true });
       transaction.update(orderRef, {
-        paymentStatus: 'refunded',
-        refundedAt: new Date(),
-        updatedAt: new Date(),
+        ...reporting,
+        ...(confirmed && { paymentStatus: 'refunded' }),
+        ...(failed && { paymentStatus: 'failed' }),
       });
+      return confirmed ? 'refunded' : failed ? 'failed' : 'pending';
     });
   }
 

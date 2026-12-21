@@ -409,7 +409,10 @@ router.post('/:id/dispute', authMiddleware, submitOrderDispute);
  *       401:
  *         description: Unauthorized
  *       409:
- *         description: Payment already used or checkout data is no longer valid
+ *         description: >
+ *           Payment already used or checkout no longer valid. Only PAYMENT_REFUNDED
+ *           confirms a successful full refund. An unconfirmed refund also returns
+ *           409 without this code.
  *       500:
  *         description: Internal server error
  */

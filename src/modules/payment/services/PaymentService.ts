@@ -325,10 +325,11 @@ export class PaymentService {
         throw error;
       }
 
-      await this.refundUnavailablePayment(
-        verifiedPayment.orderId,
-        paymentIntentId,
-      );
+      const result = await this.refundUnavailablePayment(verifiedPayment);
+      if (result === 'pending') {
+        // Leave the webhook retryable. Never report an unconfirmed refund as paid.
+        throw new Error('Checkout refund has not been confirmed');
+      }
       return;
     }
 
@@ -338,14 +339,42 @@ export class PaymentService {
   }
 
   async refundUnavailablePayment(
-    orderId: string,
-    paymentIntentId: string,
-  ): Promise<void> {
-    await stripe.refunds.create(
-      { payment_intent: paymentIntentId },
-      { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
+    payment: Pick<
+      VerifiedCheckoutPayment,
+      'orderId' | 'paymentIntentId' | 'totalAmount'
+    >,
+  ) {
+    const { orderId, paymentIntentId } = payment;
+    // A repeated create can return the original pending response. On retries
+    // check the same refund with Stripe instead of issuing a second request.
+    const savedId = await this.orderRepo.getCheckoutRefundId(
+      paymentIntentId,
+      orderId,
     );
-    await this.orderRepo.markPaymentRefunded(orderId, paymentIntentId);
+    const refund = savedId
+      ? await stripe.refunds.retrieve(savedId)
+      : await stripe.refunds.create(
+          { payment_intent: paymentIntentId },
+          { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
+        );
+    const intent =
+      typeof refund.payment_intent === 'string'
+        ? refund.payment_intent
+        : refund.payment_intent?.id;
+    if (
+      !refund.id ||
+      intent !== paymentIntentId ||
+      refund.amount !== payment.totalAmount ||
+      refund.currency !== 'gbp'
+    ) {
+      throw new Error('Expected a full refund for the verified payment');
+    }
+    const result = await this.orderRepo.recordCheckoutRefund(
+      orderId,
+      paymentIntentId,
+      refund,
+    );
+    if (result !== 'refunded') return result;
     try {
       const order = await this.orderRepo.getOrderById(orderId);
       if (order) {
@@ -359,6 +388,7 @@ export class PaymentService {
     } catch (error) {
       console.error(`Failed to notify payment refund for order ${orderId}:`, error);
     }
+    return result;
   }
 
   async handleCanceledPaymentIntent(
