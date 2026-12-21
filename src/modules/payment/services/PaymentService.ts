@@ -1,3 +1,4 @@
+import type Stripe from 'stripe';
 import { PaymentRepository } from '../PaymentRepository';
 import { UserRepository } from '../../auth/repositories/UserRepository';
 import { stripe } from '../../../shared/config/stripeConfig';
@@ -15,6 +16,11 @@ import {
 import { Order } from '../../order/model/Order';
 import { OrderFulfillmentService } from '../../order/services/OrderFulfillmentService';
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+
+const refundIntentId = (refund: Stripe.Refund) =>
+  typeof refund.payment_intent === 'string'
+    ? refund.payment_intent
+    : refund.payment_intent?.id;
 
 export interface CreatePaymentSelection {
   productId: string;
@@ -351,44 +357,67 @@ export class PaymentService {
       paymentIntentId,
       orderId,
     );
-    const refund = savedId
-      ? await stripe.refunds.retrieve(savedId)
-      : await stripe.refunds.create(
+    let refund: Stripe.Refund;
+    if (savedId) {
+      refund = await stripe.refunds.retrieve(savedId);
+    } else {
+      try {
+        refund = await stripe.refunds.create(
           { payment_intent: paymentIntentId },
           { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
         );
-    const intent =
-      typeof refund.payment_intent === 'string'
-        ? refund.payment_intent
-        : refund.payment_intent?.id;
+      } catch (error) {
+        // Stripe may have refunded the payment before a failed database write.
+        // Once the idempotency key expires, only recover an unambiguous refund.
+        if ((error as { code?: string })?.code !== 'charge_already_refunded')
+          throw error;
+        const { data, has_more } = await stripe.refunds.list({
+          payment_intent: paymentIntentId,
+          limit: 2,
+        });
+        if (
+          has_more ||
+          data.length !== 1 ||
+          data[0].status === 'failed' ||
+          data[0].status === 'canceled'
+        ) {
+          throw error;
+        }
+        refund = data[0];
+      }
+    }
     if (
       !refund.id ||
-      intent !== paymentIntentId ||
+      (savedId && refund.id !== savedId) ||
+      refundIntentId(refund) !== paymentIntentId ||
       refund.amount !== payment.totalAmount ||
       refund.currency !== 'gbp'
     ) {
       throw new Error('Expected a full refund for the verified payment');
     }
-    const result = await this.orderRepo.recordCheckoutRefund(
+    return this.applyCheckoutRefund(orderId, paymentIntentId, refund);
+  }
+
+  async handleCheckoutRefundUpdate(refund: Stripe.Refund): Promise<void> {
+    const paymentIntentId = refundIntentId(refund);
+    if (!paymentIntentId) return;
+    await this.applyCheckoutRefund(undefined, paymentIntentId, refund);
+  }
+
+  private async applyCheckoutRefund(
+    orderId: string | undefined,
+    paymentIntentId: string,
+    refund: Stripe.Refund,
+  ) {
+    const { status, notification } = await this.orderRepo.recordCheckoutRefund(
       orderId,
       paymentIntentId,
       refund,
     );
-    if (result !== 'refunded') return result;
-    try {
-      const order = await this.orderRepo.getOrderById(orderId);
-      if (order) {
-        await sendNotificationEventSafely('payment_refunded', {
-          userId: order.userId,
-          orderId,
-          productId: order.productId,
-          productName: order.productName,
-        });
-      }
-    } catch (error) {
-      console.error(`Failed to notify payment refund for order ${orderId}:`, error);
+    if (notification) {
+      await sendNotificationEventSafely('payment_refunded', notification);
     }
-    return result;
+    return status;
   }
 
   async handleCanceledPaymentIntent(

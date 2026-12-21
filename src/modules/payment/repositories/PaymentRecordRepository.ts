@@ -57,6 +57,21 @@ export class PaymentRecordRepository {
           input.amount === existing.amount &&
           input.currency === existing.currency
         ) {
+          if (
+            stripeFee !== null &&
+            stripeFee !== existing.stripeFee &&
+            orderId &&
+            orderId === existing.orderId
+          ) {
+            const orderRef = firestore.collection('orders').doc(orderId);
+            const order = (await transaction.get(orderRef)).data();
+            if (
+              order?.paymentIntentId === input.paymentIntentId &&
+              order.stripeFee !== stripeFee
+            ) {
+              transaction.update(orderRef, { stripeFee });
+            }
+          }
           transaction.update(paymentRef, {
             ...input,
             ...refund,

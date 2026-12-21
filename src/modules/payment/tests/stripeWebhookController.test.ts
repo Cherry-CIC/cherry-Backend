@@ -3,6 +3,7 @@ process.env.STRIPE_SECRET_KEY = 'sk_test_placeholder';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
 
 const mockHandleEvent = jest.fn();
+const mockHandleCheckoutRefundUpdate = jest.fn();
 const mockHandleSucceededPaymentIntent = jest.fn();
 
 jest.mock('../services/StripeWebhookService', () => ({
@@ -14,6 +15,7 @@ jest.mock('../services/StripeWebhookService', () => ({
 jest.mock('../services/PaymentService', () => ({
   PaymentService: jest.fn().mockImplementation(() => ({
     handleSucceededPaymentIntent: mockHandleSucceededPaymentIntent,
+    handleCheckoutRefundUpdate: mockHandleCheckoutRefundUpdate,
   })),
 }));
 
@@ -70,6 +72,24 @@ describe('stripeWebhook', () => {
     );
     expect(mockHandleSucceededPaymentIntent).toHaveBeenCalledWith('pi_test_1');
   });
+
+  it.each(['refund.updated', 'refund.failed'])(
+    'only routes a signed %s to the refund handler',
+    async (type) => {
+      const refund = {
+        id: 're_1',
+        payment_intent: 'pi_test_1',
+        status: 'failed',
+      };
+      const body = JSON.stringify({ type, data: { object: refund } });
+      expect((await post(body, sign(payload))).status).toBe(400);
+      expect(mockHandleCheckoutRefundUpdate).not.toHaveBeenCalled();
+      expect((await post(body, sign(body))).status).toBe(200);
+      expect(mockHandleCheckoutRefundUpdate).toHaveBeenCalledWith(refund);
+      expect(mockHandleSucceededPaymentIntent).not.toHaveBeenCalled();
+      expect(mockHandleEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects an event whose body was changed after signing', async () => {
     const tampered = payload.replace('pi_test_1', 'pi_attacker');

@@ -73,7 +73,11 @@ describe('PaymentRecordRepository.recordPayment', () => {
       stripeFee: 95,
       amount: 3149,
     });
-    expect(fake.store.get('orders/order-1')!.charityProceeds).toBe(0);
+    expect(fake.store.get('orders/order-1')).toMatchObject({
+      stripeFee: 95,
+      charityProceeds: 0,
+      cherryRevenue: null,
+    });
     expect(fake.store.has('order_payment_intents/pi_123')).toBe(false);
   });
 
@@ -95,6 +99,7 @@ describe('PaymentRecordRepository.recordPayment', () => {
     expect(fake.store.get('orders/order-1')).toMatchObject({
       paymentStatus: 'refunded',
       refundedAt: saved.refundedAt,
+      stripeFee: 95,
       charityProceeds: 0,
     });
     await repo.recordPayment(
@@ -114,9 +119,9 @@ describe('PaymentRecordRepository.recordPayment', () => {
       const pending = { ...refund, status };
       await expect(
         orders.recordCheckoutRefund('order-1', 'pi_123', pending),
-      ).resolves.toBe(
-        status === 'failed' || status === 'canceled' ? 'failed' : 'pending',
-      );
+      ).resolves.toEqual({
+        status: status === 'failed' || status === 'canceled' ? 'failed' : 'pending',
+      });
       await repo.recordPayment(paidInput());
       expect(fake.store.get('payments/pi_123')).toMatchObject({
         status: 'flagged',
@@ -134,13 +139,22 @@ describe('PaymentRecordRepository.recordPayment', () => {
       status: 'expired',
       paymentIntentId: 'pi_123',
     });
-    const record = (status: string) =>
-      orders.recordCheckoutRefund('order-1', 'pi_123', { ...refund, status });
-    await expect(record('pending')).resolves.toBe('pending');
-    await expect(record('succeeded')).resolves.toBe('refunded');
-    await expect(record('pending')).resolves.toBe('refunded');
-    await expect(record('failed')).resolves.toBe('failed');
-    await expect(record('succeeded')).resolves.toBe('failed');
+    await expect(
+      orders.recordCheckoutRefund('order-1', 'pi_123', {
+        ...refund,
+        status: 'pending',
+      }),
+    ).resolves.toEqual({ status: 'pending' });
+    const update = (status: string) =>
+      orders.recordCheckoutRefund(undefined, 'pi_123', { ...refund, status });
+    await expect(update('succeeded')).resolves.toMatchObject({
+      status: 'refunded',
+      notification: { orderId: 'order-1' },
+    });
+    await expect(update('succeeded')).resolves.toEqual({ status: 'refunded' });
+    await expect(update('pending')).resolves.toEqual({ status: 'refunded' });
+    await expect(update('failed')).resolves.toEqual({ status: 'failed' });
+    await expect(update('succeeded')).resolves.toEqual({ status: 'failed' });
     await repo.recordPayment(paidInput());
     expect(fake.store.get('payments/pi_123')).toMatchObject({
       status: 'flagged',
@@ -150,6 +164,46 @@ describe('PaymentRecordRepository.recordPayment', () => {
     expect(fake.store.get('orders/order-1')!.paymentStatus).not.toBe(
       'refunded',
     );
+  });
+
+  it('ignores updates without an exact recorded checkout refund', async () => {
+    await expect(
+      orders.recordCheckoutRefund(undefined, 'pi_123', refund),
+    ).resolves.toEqual({ status: 'ignored' });
+    expect(fake.store.size).toBe(0);
+    fake.store.set('orders/order-1', {
+      status: 'expired',
+      paymentIntentId: 'pi_123',
+    });
+    await orders.recordCheckoutRefund('order-1', 'pi_123', refund);
+    const saved = new Map(fake.store);
+    for (const change of [
+      { id: 're_other' },
+      { amount: 100 },
+      { currency: 'usd' },
+    ]) {
+      await expect(
+        orders.recordCheckoutRefund(undefined, 'pi_123', {
+          ...refund,
+          status: 'failed',
+          ...change,
+        }),
+      ).resolves.toEqual({ status: 'ignored' });
+    }
+    expect(fake.store).toEqual(saved);
+  });
+
+  it('does not copy the Stripe fee to an unrelated order', async () => {
+    fake.store.set('orders/order-1', {
+      status: 'expired',
+      paymentIntentId: 'pi_123',
+    });
+    await orders.recordCheckoutRefund('order-1', 'pi_123', refund);
+    fake.store.set('orders/order-1', { paymentIntentId: 'pi_other' });
+    await repo.recordPayment(paidInput());
+    expect(fake.store.get('orders/order-1')).toEqual({
+      paymentIntentId: 'pi_other',
+    });
   });
 
   it('never overwrites another order or refunds a completed sale', async () => {

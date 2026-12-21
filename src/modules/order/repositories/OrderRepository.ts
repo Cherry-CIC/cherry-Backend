@@ -437,7 +437,7 @@ export class OrderRepository {
   }
 
   async recordCheckoutRefund(
-    orderId: string,
+    expectedOrderId: string | undefined,
     paymentIntentId: string,
     refund: {
       id: string;
@@ -445,16 +445,30 @@ export class OrderRepository {
       amount: number;
       currency: string;
     },
-  ): Promise<'refunded' | 'failed' | 'pending'> {
-    const orderRef = firestore.collection('orders').doc(orderId);
+  ): Promise<{
+    status: 'refunded' | 'failed' | 'pending' | 'ignored';
+    notification?: Pick<Order, 'userId' | 'productId' | 'productName'> & {
+      orderId: string;
+    };
+  }> {
     const paymentRef = firestore.collection('payments').doc(paymentIntentId);
     return firestore.runTransaction(async (transaction) => {
-      const [orderDoc, paymentDoc] = await Promise.all([
-        transaction.get(orderRef),
-        transaction.get(paymentRef),
-      ]);
-      const order = orderDoc.data();
-      const payment = paymentDoc.data();
+      const payment = (await transaction.get(paymentRef)).data();
+      // Only verified checkout can establish a link. Stripe updates may
+      // change the outcome of that exact refund, never attach a new one.
+      const orderId: string | undefined = expectedOrderId ?? payment?.orderId;
+      if (
+        !orderId ||
+        (expectedOrderId === undefined &&
+          (!refund.id ||
+            payment?.stripeRefundId !== refund.id ||
+            payment.amount !== refund.amount ||
+            payment.currency !== refund.currency))
+      ) {
+        return { status: 'ignored' };
+      }
+      const orderRef = firestore.collection('orders').doc(orderId);
+      const order = (await transaction.get(orderRef)).data();
       if (
         !order ||
         order.paymentIntentId !== paymentIntentId ||
@@ -475,9 +489,11 @@ export class OrderRepository {
       // this same refund takes precedence even if an old success is retried.
       const terminalFailure = (status: string | null) =>
         status === 'failed' || status === 'canceled';
-      if (terminalFailure(payment?.stripeRefundStatus)) return 'failed';
+      if (terminalFailure(payment?.stripeRefundStatus))
+        return { status: 'failed' };
       const failed = terminalFailure(refund.status);
-      if (payment?.status === 'refunded' && !failed) return 'refunded';
+      if (payment?.status === 'refunded' && !failed)
+        return { status: 'refunded' };
 
       const now = new Date();
       const confirmed = refund.status === 'succeeded';
@@ -508,10 +524,20 @@ export class OrderRepository {
       else transaction.set(paymentRef, audit, { merge: true });
       transaction.update(orderRef, {
         ...reporting,
+        ...(payment?.stripeFee != null &&
+          payment.amount === refund.amount &&
+          payment.currency === refund.currency && {
+            stripeFee: payment.stripeFee,
+          }),
         ...(confirmed && { paymentStatus: 'refunded' }),
         ...(failed && { paymentStatus: 'failed' }),
       });
-      return confirmed ? 'refunded' : failed ? 'failed' : 'pending';
+      if (!confirmed) return { status: failed ? 'failed' : 'pending' };
+      const { userId, productId, productName } = order;
+      return {
+        status: 'refunded',
+        notification: { userId, orderId, productId, productName },
+      };
     });
   }
 
