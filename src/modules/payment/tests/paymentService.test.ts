@@ -8,8 +8,11 @@ const mockCreatePendingOrder = jest.fn();
 const mockAttachPaymentIntent = jest.fn();
 const mockReleasePendingOrder = jest.fn();
 const mockFinalizePendingOrder = jest.fn();
-const mockMarkPaymentRefunded = jest.fn();
-const mockGetOrderById = jest.fn();
+const mockRecordCheckoutRefund = jest.fn();
+const mockGetCheckoutRefundId = jest.fn();
+const mockCreateRefund = jest.fn();
+const mockRetrieveRefund = jest.fn();
+const mockListRefunds = jest.fn();
 const mockProcessPaidOrder = jest.fn();
 
 jest.mock('../../notifications/services/NotificationEventService', () => ({
@@ -57,7 +60,9 @@ jest.mock('../../../shared/config/stripeConfig', () => ({
       retrieve: mockRetrievePaymentIntent,
     },
     refunds: {
-      create: jest.fn(),
+      create: mockCreateRefund,
+      retrieve: mockRetrieveRefund,
+      list: mockListRefunds,
     },
   },
 }));
@@ -68,8 +73,8 @@ jest.mock('../../order/repositories/OrderRepository', () => ({
     attachPaymentIntent: mockAttachPaymentIntent,
     releasePendingOrder: mockReleasePendingOrder,
     finalizePendingOrder: mockFinalizePendingOrder,
-    markPaymentRefunded: mockMarkPaymentRefunded,
-    getOrderById: mockGetOrderById,
+    getCheckoutRefundId: mockGetCheckoutRefundId,
+    recordCheckoutRefund: mockRecordCheckoutRefund,
   })),
   PendingOrderUnavailableError: class PendingOrderUnavailableError extends Error {
     constructor(public readonly reason: string) {
@@ -92,6 +97,8 @@ jest.mock('../../order/services/OrderFulfillmentService', () => ({
   })),
 }));
 
+import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+import type Stripe from 'stripe';
 import { PaymentService } from '../services/PaymentService';
 import { PendingOrderUnavailableError } from '../../order/repositories/OrderRepository';
 
@@ -130,7 +137,8 @@ describe('PaymentService', () => {
     mockAttachPaymentIntent.mockResolvedValue(undefined);
     mockReleasePendingOrder.mockResolvedValue(undefined);
     mockFinalizePendingOrder.mockResolvedValue(undefined);
-    mockMarkPaymentRefunded.mockResolvedValue(undefined);
+    mockGetCheckoutRefundId.mockResolvedValue(undefined);
+    mockRecordCheckoutRefund.mockResolvedValue({ status: 'refunded' });
     mockProcessPaidOrder.mockResolvedValue({ completed: true });
   });
 
@@ -301,7 +309,16 @@ describe('PaymentService', () => {
     );
   });
 
+  const refund = {
+    id: 're_1',
+    payment_intent: 'pi_123',
+    amount: 3149,
+    currency: 'gbp',
+    status: 'succeeded',
+  };
+
   it('refunds a succeeded payment when its reservation is no longer usable', async () => {
+    mockCreateRefund.mockResolvedValue(refund);
     mockRetrievePaymentIntent.mockResolvedValue({
       id: 'pi_123',
       status: 'succeeded',
@@ -337,10 +354,141 @@ describe('PaymentService', () => {
       { payment_intent: 'pi_123' },
       { idempotencyKey: 'late-checkout-refund-pi_123' },
     );
-    expect(mockMarkPaymentRefunded).toHaveBeenCalledWith(
+    expect(mockRecordCheckoutRefund).toHaveBeenCalledWith(
       'order-1',
       'pi_123',
+      refund,
     );
     expect(mockProcessPaidOrder).not.toHaveBeenCalled();
   });
+
+  const payment = {
+    orderId: 'order-1',
+    paymentIntentId: 'pi_123',
+    totalAmount: 3149,
+  };
+
+  it('retrieves a previous refund on retry without requesting a second one', async () => {
+    mockGetCheckoutRefundId.mockResolvedValue('re_1');
+    mockRetrieveRefund.mockResolvedValue(refund);
+
+    await expect(
+      new PaymentService().refundUnavailablePayment(payment),
+    ).resolves.toBe('refunded');
+
+    expect(mockRetrieveRefund).toHaveBeenCalledWith('re_1');
+    expect(mockCreateRefund).not.toHaveBeenCalled();
+    expect(mockListRefunds).not.toHaveBeenCalled();
+    expect(sendNotificationEventSafely).not.toHaveBeenCalled();
+  });
+
+  const alreadyRefunded = Object.assign(new Error('already refunded'), {
+    code: 'charge_already_refunded',
+  });
+
+  it('recovers a full refund after the original database write was lost', async () => {
+    const service = new PaymentService();
+    mockCreateRefund
+      .mockResolvedValueOnce(refund)
+      .mockRejectedValueOnce(alreadyRefunded);
+    mockRecordCheckoutRefund.mockRejectedValueOnce(new Error('write failed'));
+    mockListRefunds.mockResolvedValueOnce({ data: [refund], has_more: false });
+
+    await expect(service.refundUnavailablePayment(payment)).rejects.toThrow(
+      'write failed',
+    );
+    expect(mockListRefunds).not.toHaveBeenCalled();
+    await expect(service.refundUnavailablePayment(payment)).resolves.toBe(
+      'refunded',
+    );
+    expect(mockListRefunds).toHaveBeenCalledWith({
+      payment_intent: 'pi_123',
+      limit: 2,
+    });
+    expect(mockRecordCheckoutRefund).toHaveBeenLastCalledWith(
+      'order-1',
+      'pi_123',
+      refund,
+    );
+  });
+
+  it.each([
+    { data: [] },
+    { data: [refund, { ...refund, id: 're_2' }] },
+    { data: [refund], has_more: true },
+    { data: [{ ...refund, status: 'failed' }] },
+    { data: [{ ...refund, status: 'canceled' }] },
+    { data: [{ ...refund, amount: 1 }] },
+    { data: [{ ...refund, currency: 'eur' }] },
+    { data: [{ ...refund, payment_intent: 'pi_other' }] },
+  ])('rejects ambiguous or invalid refund history %j', async (history) => {
+    mockCreateRefund.mockRejectedValueOnce(alreadyRefunded);
+    mockListRefunds.mockResolvedValueOnce({ has_more: false, ...history });
+    await expect(
+      new PaymentService().refundUnavailablePayment(payment),
+    ).rejects.toThrow(/already refunded|Expected a full refund/);
+    expect(mockRecordCheckoutRefund).not.toHaveBeenCalled();
+    expect(sendNotificationEventSafely).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different refund ID on retrieval', async () => {
+    mockGetCheckoutRefundId.mockResolvedValueOnce('re_other');
+    mockRetrieveRefund.mockResolvedValueOnce(refund);
+    await expect(
+      new PaymentService().refundUnavailablePayment(payment),
+    ).rejects.toThrow('Expected a full refund');
+    expect(mockRecordCheckoutRefund).not.toHaveBeenCalled();
+  });
+
+  it('propagates other Stripe errors without looking up refunds', async () => {
+    mockCreateRefund.mockRejectedValueOnce(new Error('network error'));
+    await expect(
+      new PaymentService().refundUnavailablePayment(payment),
+    ).rejects.toThrow('network error');
+    expect(mockListRefunds).not.toHaveBeenCalled();
+    expect(mockRecordCheckoutRefund).not.toHaveBeenCalled();
+  });
+
+  it('notifies once on confirmation and never issues a refund from an update', async () => {
+    const service = new PaymentService();
+    const notification = { orderId: 'order-1', userId: 'user-1' };
+    mockRecordCheckoutRefund.mockResolvedValueOnce({
+      status: 'refunded',
+      notification,
+    });
+    const update = {
+      ...refund,
+      payment_intent: { id: 'pi_123' },
+    } as Stripe.Refund;
+    await service.handleCheckoutRefundUpdate(update);
+    await service.handleCheckoutRefundUpdate(update);
+    expect(mockRecordCheckoutRefund).toHaveBeenCalledWith(
+      undefined,
+      'pi_123',
+      update,
+    );
+    expect(sendNotificationEventSafely).toHaveBeenCalledTimes(1);
+    expect(sendNotificationEventSafely).toHaveBeenCalledWith(
+      'payment_refunded',
+      notification,
+    );
+    expect(mockCreateRefund).not.toHaveBeenCalled();
+    expect(mockRetrieveRefund).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { amount: 100 },
+    { currency: 'eur' },
+    { payment_intent: 'pi_other' },
+  ])(
+    'refuses to record a partial or mismatched refund %j',
+    async (overrides) => {
+      mockCreateRefund.mockResolvedValue({ ...refund, ...overrides });
+
+      await expect(
+        new PaymentService().refundUnavailablePayment(payment),
+      ).rejects.toThrow('Expected a full refund');
+      expect(mockRecordCheckoutRefund).not.toHaveBeenCalled();
+    },
+  );
 });

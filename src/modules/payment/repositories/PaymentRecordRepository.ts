@@ -4,6 +4,7 @@ import { PaymentRecordInput } from '../model/PaymentRecord';
 export interface RecordPaymentResult {
   orderId: string | null;
   keptExistingPaid: boolean;
+  refund?: { status: 'refunded' | 'flagged'; flagReason: string | null };
 }
 
 export class PaymentRecordRepository {
@@ -44,6 +45,47 @@ export class PaymentRecordRepository {
         existing?.stripeBalanceTransactionId ??
         null;
       const stripeFee = input.stripeFee ?? existing?.stripeFee ?? null;
+      // Buyer confirmation can refund an order before this webhook arrives.
+      // Only add original charge details from a valid, matching payment.
+      if (existing?.stripeRefundId || existing?.status === 'refunded') {
+        const refund: RecordPaymentResult['refund'] = {
+          status: existing.status === 'refunded' ? 'refunded' : 'flagged',
+          flagReason: existing.flagReason ?? null,
+        };
+        if (
+          input.status === 'paid' &&
+          input.amount === existing.amount &&
+          input.currency === existing.currency
+        ) {
+          if (
+            stripeFee !== null &&
+            stripeFee !== existing.stripeFee &&
+            orderId &&
+            orderId === existing.orderId
+          ) {
+            const orderRef = firestore.collection('orders').doc(orderId);
+            const order = (await transaction.get(orderRef)).data();
+            if (
+              order?.paymentIntentId === input.paymentIntentId &&
+              order.stripeFee !== stripeFee
+            ) {
+              transaction.update(orderRef, { stripeFee });
+            }
+          }
+          transaction.update(paymentRef, {
+            ...input,
+            ...refund,
+            charityProceeds: 0,
+            cherryRevenue: null,
+            stripeChargeId,
+            stripeBalanceTransactionId,
+            stripeFee,
+            updatedAt: new Date(),
+          });
+        }
+        return { orderId: existing.orderId, keptExistingPaid: false, refund };
+      }
+
       const cherryRevenue =
         stripeFee === null || input.securityFee === null
           ? (existing?.cherryRevenue ?? null)

@@ -192,7 +192,7 @@ describe('orderController.createOrder', () => {
       ...payload,
       createdAt: new Date(),
     });
-    mockRefundUnavailablePayment.mockResolvedValue(undefined);
+    mockRefundUnavailablePayment.mockResolvedValue('refunded');
     mockProcessPaidOrder.mockResolvedValue({
       shipment: {
         id: 'shipment-1',
@@ -300,8 +300,11 @@ describe('orderController.createOrder', () => {
 
     expect(mockFinalizePendingOrder).toHaveBeenCalled();
     expect(mockRefundUnavailablePayment).toHaveBeenCalledWith(
-      'order-1',
-      'pi_123',
+      expect.objectContaining({
+        orderId: 'order-1',
+        paymentIntentId: 'pi_123',
+        totalAmount: 2599,
+      }),
     );
     expect(res.status).toHaveBeenCalledWith(409);
   });
@@ -322,13 +325,44 @@ describe('orderController.createOrder', () => {
     await createOrder(req, res);
 
     expect(mockRefundUnavailablePayment).toHaveBeenCalledWith(
-      'order-1',
-      'pi_123',
+      expect.objectContaining({
+        orderId: 'order-1',
+        paymentIntentId: 'pi_123',
+        totalAmount: 2599,
+      }),
     );
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'PAYMENT_REFUNDED' }),
     );
+  });
+
+  it('does not tell the buyer an unconfirmed refund is complete', async () => {
+    const { PendingOrderUnavailableError } = jest.requireMock(
+      '../repositories/OrderRepository',
+    );
+    mockFinalizePendingOrder.mockRejectedValue(
+      new PendingOrderUnavailableError('expired'),
+    );
+    mockRefundUnavailablePayment.mockResolvedValue('pending');
+    const res = createResponse();
+
+    await createOrder(
+      {
+        user: { uid: 'user-1' },
+        body: { orderId: 'order-1', paymentIntentId: 'pi_123' },
+      } as any,
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        message: expect.stringContaining('not been confirmed'),
+      }),
+    );
+    expect(mockProcessPaidOrder).not.toHaveBeenCalled();
   });
 
   it('returns 404 when the pending order no longer exists', async () => {

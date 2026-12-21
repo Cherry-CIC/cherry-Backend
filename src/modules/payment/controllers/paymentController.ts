@@ -57,6 +57,8 @@ export const stripeWebhook = async (req: Request, res: Response): Promise<void> 
         '../services/StripeWebhookService'
       );
       await new StripeWebhookService().handleEvent(event);
+    } else if (event.type === 'refund.updated' || event.type === 'refund.failed') {
+      await paymentService.handleCheckoutRefundUpdate(event.data.object);
     } else if (event.type === 'payment_intent.canceled') {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
       await paymentService.handleCanceledPaymentIntent(

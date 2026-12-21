@@ -1,3 +1,4 @@
+import type Stripe from 'stripe';
 import { PaymentRepository } from '../PaymentRepository';
 import { UserRepository } from '../../auth/repositories/UserRepository';
 import { stripe } from '../../../shared/config/stripeConfig';
@@ -15,6 +16,11 @@ import {
 import { Order } from '../../order/model/Order';
 import { OrderFulfillmentService } from '../../order/services/OrderFulfillmentService';
 import { sendNotificationEventSafely } from '../../notifications/services/NotificationEventService';
+
+const refundIntentId = (refund: Stripe.Refund) =>
+  typeof refund.payment_intent === 'string'
+    ? refund.payment_intent
+    : refund.payment_intent?.id;
 
 export interface CreatePaymentSelection {
   productId: string;
@@ -325,10 +331,11 @@ export class PaymentService {
         throw error;
       }
 
-      await this.refundUnavailablePayment(
-        verifiedPayment.orderId,
-        paymentIntentId,
-      );
+      const result = await this.refundUnavailablePayment(verifiedPayment);
+      if (result === 'pending') {
+        // Leave the webhook retryable. Never report an unconfirmed refund as paid.
+        throw new Error('Checkout refund has not been confirmed');
+      }
       return;
     }
 
@@ -338,27 +345,79 @@ export class PaymentService {
   }
 
   async refundUnavailablePayment(
-    orderId: string,
-    paymentIntentId: string,
-  ): Promise<void> {
-    await stripe.refunds.create(
-      { payment_intent: paymentIntentId },
-      { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
+    payment: Pick<
+      VerifiedCheckoutPayment,
+      'orderId' | 'paymentIntentId' | 'totalAmount'
+    >,
+  ) {
+    const { orderId, paymentIntentId } = payment;
+    // A repeated create can return the original pending response. On retries
+    // check the same refund with Stripe instead of issuing a second request.
+    const savedId = await this.orderRepo.getCheckoutRefundId(
+      paymentIntentId,
+      orderId,
     );
-    await this.orderRepo.markPaymentRefunded(orderId, paymentIntentId);
-    try {
-      const order = await this.orderRepo.getOrderById(orderId);
-      if (order) {
-        await sendNotificationEventSafely('payment_refunded', {
-          userId: order.userId,
-          orderId,
-          productId: order.productId,
-          productName: order.productName,
+    let refund: Stripe.Refund;
+    if (savedId) {
+      refund = await stripe.refunds.retrieve(savedId);
+    } else {
+      try {
+        refund = await stripe.refunds.create(
+          { payment_intent: paymentIntentId },
+          { idempotencyKey: `late-checkout-refund-${paymentIntentId}` },
+        );
+      } catch (error) {
+        // Stripe may have refunded the payment before a failed database write.
+        // Once the idempotency key expires, only recover an unambiguous refund.
+        if ((error as { code?: string })?.code !== 'charge_already_refunded')
+          throw error;
+        const { data, has_more } = await stripe.refunds.list({
+          payment_intent: paymentIntentId,
+          limit: 2,
         });
+        if (
+          has_more ||
+          data.length !== 1 ||
+          data[0].status === 'failed' ||
+          data[0].status === 'canceled'
+        ) {
+          throw error;
+        }
+        refund = data[0];
       }
-    } catch (error) {
-      console.error(`Failed to notify payment refund for order ${orderId}:`, error);
     }
+    if (
+      !refund.id ||
+      (savedId && refund.id !== savedId) ||
+      refundIntentId(refund) !== paymentIntentId ||
+      refund.amount !== payment.totalAmount ||
+      refund.currency !== 'gbp'
+    ) {
+      throw new Error('Expected a full refund for the verified payment');
+    }
+    return this.applyCheckoutRefund(orderId, paymentIntentId, refund);
+  }
+
+  async handleCheckoutRefundUpdate(refund: Stripe.Refund): Promise<void> {
+    const paymentIntentId = refundIntentId(refund);
+    if (!paymentIntentId) return;
+    await this.applyCheckoutRefund(undefined, paymentIntentId, refund);
+  }
+
+  private async applyCheckoutRefund(
+    orderId: string | undefined,
+    paymentIntentId: string,
+    refund: Stripe.Refund,
+  ) {
+    const { status, notification } = await this.orderRepo.recordCheckoutRefund(
+      orderId,
+      paymentIntentId,
+      refund,
+    );
+    if (notification) {
+      await sendNotificationEventSafely('payment_refunded', notification);
+    }
+    return status;
   }
 
   async handleCanceledPaymentIntent(

@@ -292,23 +292,26 @@ export const createOrder = async (
         },
       );
     } catch (err) {
-      if (err instanceof PaymentOrderMismatchError) {
-        await paymentService.refundUnavailablePayment(orderId, paymentIntentId);
+      if (
+        err instanceof PaymentOrderMismatchError ||
+        err instanceof PendingOrderUnavailableError
+      ) {
+        const refund =
+          await paymentService.refundUnavailablePayment(verifiedPayment);
+        if (refund !== 'refunded') {
+          ResponseHandler.conflict(
+            res,
+            'Checkout failed. The refund has not been confirmed. Please contact support.',
+          );
+          return;
+        }
         res.status(409).json({
           success: false,
           code: 'PAYMENT_REFUNDED',
-          message: 'Order verification failed; the payment has been refunded',
-          data: { orderId, paymentStatus: 'refunded' },
-          timestamp: new Date().toISOString(),
-        });
-        return;
-      }
-      if (err instanceof PendingOrderUnavailableError) {
-        await paymentService.refundUnavailablePayment(orderId, paymentIntentId);
-        res.status(409).json({
-          success: false,
-          code: 'PAYMENT_REFUNDED',
-          message: 'Checkout expired; the payment has been refunded',
+          message:
+            err instanceof PaymentOrderMismatchError
+              ? 'Order verification failed. The payment has been refunded.'
+              : 'Checkout expired. The payment has been refunded.',
           data: { orderId, paymentStatus: 'refunded' },
           timestamp: new Date().toISOString(),
         });
