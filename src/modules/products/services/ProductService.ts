@@ -82,6 +82,9 @@ export class ProductService {
   ): Promise<PaginatedResult<Product>> {
     const limit = this.normalizeLimit(query.limit);
     const cursor = this.decodeLikedCursor(query.cursor, query);
+    if (query.status === 'unlisted') {
+      return { items: [], limit, nextCursor: null, hasMore: false };
+    }
     const items: Product[] = [];
     let pageCursor = cursor;
     let hasMore = false;
@@ -101,7 +104,7 @@ export class ProductService {
       );
 
       const matchedEntries = likedProducts
-        .filter((entry) => Boolean(entry.product))
+        .filter((entry) => entry.product && entry.product.status !== 'unlisted')
         .filter(
           (entry) =>
             this.applyProductFilters(
@@ -110,6 +113,9 @@ export class ProductService {
             ).length > 0,
         );
 
+      // Skipping unlisted likes can leave extra matches in the final batch.
+      const moreAvailable =
+        page.hasMore || matchedEntries.length > limit - items.length;
       let lastReturnedLike: ProductLikeCursor | null = null;
       for (const entry of matchedEntries) {
         if (items.length < limit) {
@@ -126,14 +132,14 @@ export class ProductService {
           items,
           limit,
           nextCursor:
-            page.hasMore && lastReturnedLike
+            moreAvailable && lastReturnedLike
               ? this.encodeLikedCursor(
                   lastReturnedLike.createdAt,
                   lastReturnedLike.id,
                   query,
                 )
               : null,
-          hasMore: page.hasMore,
+          hasMore: moreAvailable,
         };
       }
 
@@ -165,9 +171,17 @@ export class ProductService {
     return this.productRepo.getById(id, publicOnly);
   }
 
-  async getVisibleProductById(id: string): Promise<Product | null> {
+  async getVisibleProductById(
+    id: string,
+    viewerId?: string,
+  ): Promise<Product | null> {
     const product = await this.productRepo.getById(id);
-    if (!product || this.isModerationHidden(product)) {
+    if (
+      !product ||
+      this.isModerationHidden(product) ||
+      (product.status === 'unlisted' &&
+        (!viewerId || product.userId !== viewerId))
+    ) {
       return null;
     }
     return product;
@@ -236,8 +250,9 @@ export class ProductService {
 
   async getVisibleProductWithDetails(
     id: string,
+    viewerId?: string,
   ): Promise<ProductWithDetails | null> {
-    const product = await this.getVisibleProductById(id);
+    const product = await this.getVisibleProductById(id, viewerId);
     if (!product) {
       return null;
     }

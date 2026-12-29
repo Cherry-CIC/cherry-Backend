@@ -45,6 +45,10 @@ export class ProductLikeRepository {
             }
 
             const data = productDoc.data()!;
+            // Both like and unlike return the listing. Check before any writes.
+            if (data.status === 'unlisted' && data.userId !== userId) {
+                throw new Error('Product not found');
+            }
             // Check ownership in the transaction so it cannot change before the write.
             // Allow unliking to remove self-likes saved before this restriction.
             if (like && data.userId === userId) {

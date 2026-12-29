@@ -526,6 +526,7 @@ router.get(
  * /api/products/{id}:
  *   get:
  *     summary: Get a product by ID
+ *     description: Only the owner can view an unlisted product. Other viewers receive 404.
  *     tags: [Products]
  *     parameters:
  *       - in: path
@@ -616,6 +617,7 @@ router.get('/:id', authMiddleware, validateProductId, getProductById);
  * /api/products/{id}/with-details:
  *   get:
  *     summary: Get a product by ID with category and charity details
+ *     description: Only the owner can view an unlisted product. Other viewers receive 404.
  *     tags: [Products]
  *     parameters:
  *       - in: path
@@ -854,7 +856,7 @@ router.post('/:id/unlist', authMiddleware, validateProductId, unlistProduct);
  *       404:
  *         description: Product not found
  *       409:
- *         description: Product cannot be relisted
+ *         description: Product cannot be relisted due to stock, a pending payment or publication restrictions.
  */
 router.post('/:id/relist', authMiddleware, validateProductId, relistProduct);
 
@@ -1029,6 +1031,7 @@ router.delete('/:id', authMiddleware, validateProductId, deleteProduct);
  * /api/products/my-liked-items:
  *   get:
  *     summary: Get current user's liked products
+ *     description: Unlisted products are omitted. Existing likes reappear when the product is relisted.
  *     tags: [Products]
  *     security:
  *       - bearerAuth: []
@@ -1116,7 +1119,7 @@ router.delete('/:id', authMiddleware, validateProductId, deleteProduct);
  * /api/products/{id}/like:
  *   post:
  *     summary: Like or unlike a product
- *     description: Users cannot like their own products. Removing an existing self-like is allowed.
+ *     description: Users cannot like their own products. Removing an existing self-like is allowed. Other users receive 404 for unlisted products without changing their likes.
  *     tags: [Products]
  *     security:
  *       - bearerAuth: []

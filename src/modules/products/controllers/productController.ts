@@ -117,6 +117,7 @@ export const getProductById = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const productService = ServiceFactory.getProductService();
     const id = requireSingleParam(req.params.id);
@@ -124,7 +125,10 @@ export const getProductById = async (
       ResponseHandler.badRequest(res, 'Product ID is required');
       return;
     }
-    const product = await productService.getVisibleProductById(id);
+    const product = await productService.getVisibleProductById(
+      id,
+      viewerIdFrom(req),
+    );
 
     if (!product) {
       ResponseHandler.notFound(
@@ -153,6 +157,7 @@ export const getProductWithDetails = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const productService = ServiceFactory.getProductService();
     const id = requireSingleParam(req.params.id);
@@ -160,7 +165,10 @@ export const getProductWithDetails = async (
       ResponseHandler.badRequest(res, 'Product ID is required');
       return;
     }
-    const product = await productService.getVisibleProductWithDetails(id);
+    const product = await productService.getVisibleProductWithDetails(
+      id,
+      viewerIdFrom(req),
+    );
 
     if (!product) {
       ResponseHandler.notFound(
@@ -352,6 +360,7 @@ export const getMyProducts = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const productService = ServiceFactory.getProductService();
     const user = (req as any).user;
@@ -386,6 +395,7 @@ export const getMyLikedProducts = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const productService = ServiceFactory.getProductService();
     const user = (req as any).user;
