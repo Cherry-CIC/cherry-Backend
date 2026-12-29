@@ -3,16 +3,14 @@ import { firestore } from '../../../shared/config/firebaseConfig';
 import { Product } from '../model/Product';
 import { ListingSafetyError } from '../../../shared/utils/listingSafety';
 
-export interface ProductLike {
+export interface ProductLikeCursor {
+    createdAt: Timestamp;
     id: string;
-    userId: string;
-    productId: string;
-    createdAt: Date;
 }
 
-export interface ProductLikeCursor {
-    createdAt: Date;
-    id: string;
+export interface ProductLike extends ProductLikeCursor {
+    userId: string;
+    productId: string;
 }
 
 export interface ProductLikePage {
@@ -119,10 +117,11 @@ export class ProductLikeRepository {
         return {
             likes: docs.map((doc) => {
                 const data = doc.data();
+                // Firestore orders likes more precisely than a JavaScript Date.
                 const createdAt =
                     data.createdAt instanceof Timestamp
-                        ? data.createdAt.toDate()
-                        : new Date(data.createdAt);
+                        ? data.createdAt
+                        : Timestamp.fromDate(new Date(data.createdAt));
 
                 return {
                     id: doc.id,

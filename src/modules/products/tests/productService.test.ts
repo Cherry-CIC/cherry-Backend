@@ -321,7 +321,7 @@ describe('ProductService pagination', () => {
           id: 'user-1_sold-product',
           userId: 'user-1',
           productId: 'sold-product',
-          createdAt: new Date('2026-07-13T10:00:00.000Z'),
+          createdAt: Timestamp.fromDate(new Date('2026-07-13T10:00:00.000Z')),
         },
       ],
       hasMore: false,
@@ -368,13 +368,13 @@ describe('ProductService pagination', () => {
           id: 'user-1_liked-1',
           userId: 'user-1',
           productId: 'liked-1',
-          createdAt: new Date('2026-07-13T10:00:00.000Z'),
+          createdAt: Timestamp.fromDate(new Date('2026-07-13T10:00:00.000Z')),
         },
         {
           id: 'user-1_liked-2',
           userId: 'user-1',
           productId: 'liked-2',
-          createdAt: new Date('2026-07-13T09:00:00.000Z'),
+          createdAt: Timestamp.fromDate(new Date('2026-07-13T09:00:00.000Z')),
         },
       ],
       hasMore: false,
@@ -421,13 +421,13 @@ describe('ProductService pagination', () => {
             id: 'user-1_liked-1',
             userId: 'user-1',
             productId: 'liked-1',
-            createdAt: new Date('2026-07-13T10:00:00.000Z'),
+            createdAt: Timestamp.fromDate(new Date('2026-07-13T10:00:00.000Z')),
           },
           {
             id: 'user-1_liked-2',
             userId: 'user-1',
             productId: 'liked-2',
-            createdAt: new Date('2026-07-13T09:00:00.000Z'),
+            createdAt: Timestamp.fromDate(new Date('2026-07-13T09:00:00.000Z')),
           },
         ],
         hasMore: true,
@@ -438,7 +438,7 @@ describe('ProductService pagination', () => {
             id: 'user-1_liked-2',
             userId: 'user-1',
             productId: 'liked-2',
-            createdAt: new Date('2026-07-13T09:00:00.000Z'),
+            createdAt: Timestamp.fromDate(new Date('2026-07-13T09:00:00.000Z')),
           },
         ],
         hasMore: false,
@@ -471,7 +471,7 @@ describe('ProductService pagination', () => {
 
     const secondCursor = getLikedProductsPage.mock.calls[1][2];
     expect(secondCursor).toEqual({
-      createdAt: new Date('2026-07-13T10:00:00.000Z'),
+      createdAt: Timestamp.fromDate(new Date('2026-07-13T10:00:00.000Z')),
       id: 'user-1_liked-1',
     });
   });

@@ -1,10 +1,11 @@
 import express from 'express';
 import request from 'supertest';
-import { ProductLikeRepository } from '../repositories/ProductLikeRepository';
+import { Timestamp } from 'firebase-admin/firestore';
 import productRoutes from '../routes/productRoutes';
 
 const mockProducts = new Map<string, Record<string, unknown>>();
 const mockUpdate = jest.fn();
+const mockLikeQuery = jest.fn();
 jest.mock('../../../shared/config/firebaseConfig', () => ({
   admin: {
     auth: () => ({ verifyIdToken: async (uid: string) => ({ uid }) }),
@@ -15,8 +16,11 @@ jest.mock('../../../shared/config/firebaseConfig', () => ({
         get: (ref: { get: () => Promise<unknown> }) => ref.get(),
         update: mockUpdate,
       }),
-    collection: () => ({
-      where: () => ({ get: async () => ({ docs: [] }) }),
+    collection: (name: string) => ({
+      where:
+        name === 'user_likes'
+          ? mockLikeQuery
+          : () => ({ get: async () => ({ docs: [] }) }),
       doc: (id: string) => ({
         get: async () => ({
           id,
@@ -106,28 +110,46 @@ it.each(['active', 'sold'])(
   },
 );
 
+// Likes are in descending order, one microsecond apart.
+// Exercise the real repository's timestamp conversion and startAfter arguments.
+function seedLikes(productIds: string[], startNanos = 123400000) {
+  const docs = productIds.map((productId, i) => {
+    const createdAt = new Timestamp(1700000000, startNanos - i * 1000);
+    return {
+      id: 'buyer_' + productId,
+      data: () => ({ productId, userId: 'buyer', createdAt }),
+    };
+  });
+  mockLikeQuery.mockImplementation(() => {
+    let start = 0;
+    return {
+      orderBy() {
+        return this;
+      },
+      startAfter(time: Timestamp | Date, id: string) {
+        const stamp = time instanceof Date ? Timestamp.fromDate(time) : time;
+        const index = docs.findIndex(
+          (doc) => doc.id === id && doc.data().createdAt.isEqual(stamp),
+        );
+        if (index < 0) throw new Error('Lost liked-item cursor precision');
+        start = index + 1;
+        return this;
+      },
+      limit(count: number) {
+        return {
+          get: async () => ({ docs: docs.slice(start, start + count) }),
+        };
+      },
+    };
+  });
+}
+
 it('skips unlisted likes without losing the last visible item on the next page', async () => {
   const active = { ...unlisted, status: 'active' };
   mockProducts.set('hat', active);
   mockProducts.set('shirt', { ...active, status: 'sold', number: 0 });
   mockProducts.set('skirt', active);
-  const likes = ['hat', 'coat', 'shirt', 'skirt'].map((productId, i) => ({
-    productId,
-    userId: 'buyer',
-    id: 'buyer_' + productId,
-    createdAt: new Date(4000 - i * 1000),
-  }));
-  jest
-    .spyOn(ProductLikeRepository.prototype, 'getLikedProductsPage')
-    .mockImplementation(async (_, limit, cursor) => {
-      const start = cursor
-        ? likes.findIndex((like) => like.id === cursor.id) + 1
-        : 0;
-      return {
-        likes: likes.slice(start, start + limit),
-        hasMore: start + limit < likes.length,
-      };
-    });
+  seedLikes(['hat', 'coat', 'shirt', 'skirt']);
 
   const first = await get('my-liked-items').query({ limit: 2 });
   expect(first.body.data.products).toMatchObject([
@@ -149,4 +171,80 @@ it('skips unlisted likes without losing the last visible item on the next page',
   const restored = await get('my-liked-items');
   expect(restored.body.data.products).toHaveLength(4);
   expect(restored.body.data.products[1].id).toBe('coat');
+});
+
+it.each([
+  { limit: 1, cap: 10, partial: false },
+  { limit: 40, cap: 250, partial: true },
+])(
+  'resumes after the last scanned like at the $cap item boundary',
+  async ({ limit, cap, partial }) => {
+    const ids = Array.from({ length: cap + 1 }, (_, i) => 'item-' + i);
+    for (const id of ids) mockProducts.set(id, unlisted);
+    const active = { ...unlisted, status: 'active' };
+    if (partial) mockProducts.set(ids[0], active);
+    mockProducts.set(ids[cap], active);
+    seedLikes(ids);
+    const reads = jest.spyOn(mockProducts, 'get');
+
+    const first = await get('my-liked-items').query({ limit });
+    expect(first.status).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(cap);
+    expect(first.body.data.products).toMatchObject(
+      partial ? [{ id: ids[0] }] : [],
+    );
+    expect(first.body.meta.hasMore).toBe(true);
+    expect(first.body.meta.nextCursor).toBeTruthy();
+
+    const next = await get('my-liked-items').query({
+      limit,
+      cursor: first.body.meta.nextCursor,
+    });
+    expect(next.status).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(cap + 1);
+    expect(next.body.data.products).toMatchObject([{ id: ids[cap] }]);
+    expect(next.body.meta).toMatchObject({ hasMore: false, nextCursor: null });
+  },
+);
+
+it('ends without a cursor when the last hidden like exhausts the scan budget', async () => {
+  const ids = Array.from({ length: 10 }, (_, i) => 'hidden-' + i);
+  for (const id of ids) mockProducts.set(id, unlisted);
+  seedLikes(ids);
+  const result = await get('my-liked-items').query({ limit: 1 });
+  expect(result.status).toBe(200);
+  expect(result.body.data.products).toEqual([]);
+  expect(result.body.meta).toMatchObject({ hasMore: false, nextCursor: null });
+});
+
+it('accepts legacy liked cursors and rejects incomplete or invalid timestamps', async () => {
+  const active = { ...unlisted, status: 'active' };
+  mockProducts.set('hat', active);
+  mockProducts.set('skirt', active);
+  seedLikes(['hat', 'skirt'], 123000000);
+
+  const first = await get('my-liked-items').query({ limit: 1 });
+  expect(first.status).toBe(200);
+  const { createdAtSeconds, createdAtNanoseconds, ...legacy } = JSON.parse(
+    Buffer.from(first.body.meta.nextCursor, 'base64').toString('utf8'),
+  );
+  const resume = (data: object) =>
+    get('my-liked-items').query({
+      limit: 1,
+      cursor: Buffer.from(JSON.stringify(data)).toString('base64'),
+    });
+
+  expect((await resume(legacy)).body.data.products).toMatchObject([
+    { id: 'skirt' },
+  ]);
+  expect((await resume({ ...legacy, createdAtNanoseconds })).status).toBe(400);
+  expect(
+    (
+      await resume({
+        ...legacy,
+        createdAtSeconds,
+        createdAtNanoseconds: 1000000000,
+      })
+    ).status,
+  ).toBe(400);
 });
