@@ -153,6 +153,25 @@ describe('POST /api/products/:id/like', () => {
     expect(mockRunTransaction).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    'does not expose or change an unlisted product (like: %s)',
+    async (like) => {
+      mockDocuments.set(productPath, { userId: 'seller-1', status: 'unlisted' });
+      const likePath = 'user_likes/viewer-1_product-1';
+      if (!like) mockDocuments.set(likePath, { userId: 'viewer-1' });
+
+      const response = await request(app)
+        .post(endpoint)
+        .set('Authorization', 'Bearer viewer-token')
+        .send({ like });
+
+      expect(response.status).toBe(404);
+      expect(response.body).not.toHaveProperty('data');
+      expectNoWrites();
+      expect(mockDocuments.has(likePath)).toBe(!like);
+    },
+  );
+
   it('keeps missing products as not found', async () => {
     mockDocuments.delete(productPath);
     const response = await request(app)

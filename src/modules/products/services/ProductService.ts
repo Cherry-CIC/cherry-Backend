@@ -81,17 +81,22 @@ export class ProductService {
     query: ProductListQuery,
   ): Promise<PaginatedResult<Product>> {
     const limit = this.normalizeLimit(query.limit);
-    const cursor = this.decodeLikedCursor(query.cursor, query);
+    let pageCursor = this.decodeLikedCursor(query.cursor, query);
+    if (query.status === 'unlisted') {
+      return { items: [], limit, nextCursor: null, hasMore: false };
+    }
     const items: Product[] = [];
-    let pageCursor = cursor;
-    let hasMore = false;
+    let scannedPages = 0;
+    let scannedLikes = 0;
 
     do {
       const page = await this.productLikeRepo.getLikedProductsPage(
         userId,
-        limit,
+        Math.min(limit, MAX_PRODUCT_SCAN_ITEMS - scannedLikes),
         pageCursor,
       );
+      scannedPages += 1;
+      scannedLikes += page.likes.length;
 
       const likedProducts = await Promise.all(
         page.likes.map(async (like) => ({
@@ -101,7 +106,7 @@ export class ProductService {
       );
 
       const matchedEntries = likedProducts
-        .filter((entry) => Boolean(entry.product))
+        .filter((entry) => entry.product && entry.product.status !== 'unlisted')
         .filter(
           (entry) =>
             this.applyProductFilters(
@@ -110,51 +115,38 @@ export class ProductService {
             ).length > 0,
         );
 
-      let lastReturnedLike: ProductLikeCursor | null = null;
-      for (const entry of matchedEntries) {
-        if (items.length < limit) {
-          items.push(entry.product as Product);
-          lastReturnedLike = {
-            createdAt: entry.like.createdAt,
-            id: entry.like.id,
+      for (const [index, entry] of matchedEntries.entries()) {
+        items.push(entry.product as Product);
+        if (items.length === limit) {
+          // A full page may leave visible matches in this same batch.
+          const hasMore = page.hasMore || index + 1 < matchedEntries.length;
+          return {
+            items,
+            limit,
+            nextCursor: hasMore
+              ? this.encodeLikedCursor(entry.like, query)
+              : null,
+            hasMore,
           };
         }
       }
 
-      if (items.length >= limit) {
-        return {
-          items,
-          limit,
-          nextCursor:
-            page.hasMore && lastReturnedLike
-              ? this.encodeLikedCursor(
-                  lastReturnedLike.createdAt,
-                  lastReturnedLike.id,
-                  query,
-                )
-              : null,
-          hasMore: page.hasMore,
-        };
-      }
-
       if (!page.likes.length || !page.hasMore) {
-        hasMore = false;
-        break;
+        return { items, limit, nextCursor: null, hasMore: false };
       }
 
-      const lastLike = page.likes[page.likes.length - 1];
-      pageCursor = {
-        createdAt: lastLike.createdAt,
-        id: lastLike.id,
-      };
-      hasMore = true;
-    } while (items.length < limit);
+      // A partial or empty page consumed every like, including hidden ones.
+      pageCursor = page.likes[page.likes.length - 1];
+    } while (
+      scannedPages < MAX_PRODUCT_SCAN_PAGES &&
+      scannedLikes < MAX_PRODUCT_SCAN_ITEMS
+    );
 
     return {
       items,
       limit,
-      nextCursor: null,
-      hasMore,
+      nextCursor: this.encodeLikedCursor(pageCursor, query),
+      hasMore: true,
     };
   }
 
@@ -165,9 +157,17 @@ export class ProductService {
     return this.productRepo.getById(id, publicOnly);
   }
 
-  async getVisibleProductById(id: string): Promise<Product | null> {
+  async getVisibleProductById(
+    id: string,
+    viewerId?: string,
+  ): Promise<Product | null> {
     const product = await this.productRepo.getById(id);
-    if (!product || this.isModerationHidden(product)) {
+    if (
+      !product ||
+      this.isModerationHidden(product) ||
+      (product.status === 'unlisted' &&
+        (!viewerId || product.userId !== viewerId))
+    ) {
       return null;
     }
     return product;
@@ -236,8 +236,9 @@ export class ProductService {
 
   async getVisibleProductWithDetails(
     id: string,
+    viewerId?: string,
   ): Promise<ProductWithDetails | null> {
-    const product = await this.getVisibleProductById(id);
+    const product = await this.getVisibleProductById(id, viewerId);
     if (!product) {
       return null;
     }
@@ -944,13 +945,14 @@ export class ProductService {
   }
 
   private encodeLikedCursor(
-    createdAt: Date,
-    id: string,
+    { createdAt, id }: ProductLikeCursor,
     query: ProductListQuery,
   ): string {
     return Buffer.from(
       JSON.stringify({
-        createdAt: createdAt.toISOString(),
+        createdAt: createdAt.toDate().toISOString(),
+        createdAtSeconds: createdAt.seconds,
+        createdAtNanoseconds: createdAt.nanoseconds,
         id,
         signature: this.buildQuerySignature(query),
         type: 'liked',
@@ -972,13 +974,16 @@ export class ProductService {
         Buffer.from(cursor, 'base64').toString('utf8'),
       ) as {
         createdAt?: string;
+        createdAtSeconds?: number;
+        createdAtNanoseconds?: number;
         id?: string;
         signature?: string;
         type?: string;
       };
 
       if (
-        !parsed.createdAt ||
+        typeof parsed.createdAt !== 'string' ||
+        typeof parsed.id !== 'string' ||
         !parsed.id ||
         parsed.signature !== this.buildQuerySignature(query) ||
         parsed.type !== 'liked'
@@ -986,15 +991,18 @@ export class ProductService {
         throw new Error('Invalid cursor');
       }
 
-      const createdAt = new Date(parsed.createdAt);
-      if (Number.isNaN(createdAt.getTime())) {
+      const date = new Date(parsed.createdAt);
+      if (Number.isNaN(date.getTime())) throw new Error('Invalid cursor');
+
+      const { createdAtSeconds: seconds, createdAtNanoseconds: nanos } = parsed;
+      // Older cursors carry only the ISO date.
+      if (seconds === undefined && nanos === undefined) {
+        return { createdAt: Timestamp.fromDate(date), id: parsed.id };
+      }
+      if (typeof seconds !== 'number' || typeof nanos !== 'number') {
         throw new Error('Invalid cursor');
       }
-
-      return {
-        createdAt,
-        id: parsed.id,
-      };
+      return { createdAt: new Timestamp(seconds, nanos), id: parsed.id };
     } catch (error) {
       throw new Error('Invalid cursor');
     }

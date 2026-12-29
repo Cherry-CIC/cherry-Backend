@@ -222,6 +222,19 @@ export class ProductRepository {
           'LISTING_NOT_AVAILABLE',
           'This listing has no available stock.',
         );
+      // A moderator may have hidden the item while the seller had it unlisted.
+      // Check the proposed state in the same transaction as the restore.
+      if (
+        status === 'active' &&
+        data.status === 'unlisted' &&
+        !publicationPermitsDisplay({ ...data, status })
+      ) {
+        throw new ListingSafetyError(
+          409,
+          'LISTING_NOT_AVAILABLE',
+          'This listing cannot be restored at the moment.',
+        );
+      }
       if (status === 'delete') {
         const reports = await tx.get(
           this.db.collection('reports').where('targetId', '==', id),
