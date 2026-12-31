@@ -23,6 +23,7 @@ export interface UserProduct {
   size: string;
   postageSize: string;
   categoryId?: string;
+  subcategoryId?: string;
   charityId?: string;
   status: Extract<ProductStatus, 'active'>;
 }

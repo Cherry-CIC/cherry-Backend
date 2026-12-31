@@ -6,6 +6,21 @@ import {
 import Joi from 'joi';
 import { Request, Response, NextFunction } from 'express';
 import { ResponseHandler } from '../../../shared/utils/responseHandler';
+import {
+  confirmations,
+  isSubcategory,
+  isSubcategoryFilter,
+  LISTING_QUALITIES,
+  SIZE_LABEL,
+} from './listingCategories';
+
+const categoryId = Joi.string().pattern(/^[^/\\\x00-\x1f]{1,128}$/);
+const classification = {
+  subcategoryId: Joi.string().custom((value, helpers) =>
+    isSubcategory(value) ? value : helpers.error('any.invalid'),
+  ),
+  categoryConfirmation: Joi.string().valid(...confirmations),
+};
 
 export const productSchema = Joi.object({
   name: Joi.string().min(3).max(100).required().messages({
@@ -18,7 +33,8 @@ export const productSchema = Joi.object({
 
   description: Joi.string().max(500).optional(),
 
-  categoryId: Joi.string().required().messages({
+  ...classification,
+  categoryId: categoryId.required().messages({
     'string.base': `"categoryId" should be a type of 'text'`,
     'string.empty': `"categoryId" cannot be empty`,
     'any.required': `"categoryId" is required`,
@@ -80,31 +96,13 @@ export const productSchema = Joi.object({
   }),
 });
 
-// These values match the Give form in frontend PR #525. Unchanged legacy values
-// can remain stored, but cannot be submitted as new values.
-export const LISTING_QUALITIES = [
-  'NEW',
-  'EXCELLENT',
-  'GOOD',
-  'FAIR',
-  'WORN',
-  'TEXTILES',
-];
-export const LISTING_SIZES = [
-  'XS',
-  'Small',
-  'Medium',
-  'Large',
-  'XL',
-  'XXL',
-  'One Size',
-];
 export const productUpdateSchema = Joi.object({
   name: Joi.string().trim().min(3).max(100),
   description: Joi.string().max(500).allow(''),
-  categoryId: Joi.string().pattern(/^[^/\\\x00-\x1f]{1,128}$/),
+  categoryId,
+  ...classification,
   quality: Joi.string().valid(...LISTING_QUALITIES),
-  size: Joi.string().valid(...LISTING_SIZES),
+  size: Joi.string().trim().pattern(SIZE_LABEL),
   product_images: Joi.array()
     .items(
       Joi.string()
@@ -116,7 +114,12 @@ export const productUpdateSchema = Joi.object({
     .unique(),
 })
   .unknown(false)
-  .min(1);
+  .min(1)
+  .custom((value, helpers) =>
+    value.categoryConfirmation && Object.keys(value).length === 1
+      ? helpers.error('any.invalid')
+      : value,
+  );
 
 export function parseListingEdit(input: unknown): UpdateProductData {
   const { error, value } = productUpdateSchema.validate(input, {
@@ -137,6 +140,9 @@ export const productListQuerySchema = Joi.object({
   cursor: Joi.string().base64().empty('').optional(),
   search: Joi.string().trim().max(100).optional(),
   categoryId: Joi.string().trim().optional(),
+  subcategoryId: Joi.string().custom((value, helpers) =>
+    isSubcategoryFilter(value) ? value : helpers.error('any.invalid'),
+  ),
   charityId: Joi.string().trim().optional(),
   size: Joi.string().trim().optional(),
   quality: Joi.string().trim().optional(),
@@ -144,6 +150,7 @@ export const productListQuerySchema = Joi.object({
   minPrice: Joi.number().min(0).optional(),
   maxPrice: Joi.number().min(0).optional(),
 })
+  .with('subcategoryId', 'categoryId')
   .custom((value, helpers) => {
     if (
       value.minPrice !== undefined &&
@@ -158,6 +165,10 @@ export const productListQuerySchema = Joi.object({
   .messages({
     'any.invalid': '"minPrice" cannot be greater than "maxPrice"',
   });
+
+export const recommendedQuerySchema = productListQuerySchema.keys({
+  subcategoryId: Joi.forbidden(),
+});
 
 export function validateProduct(
   req: Request,

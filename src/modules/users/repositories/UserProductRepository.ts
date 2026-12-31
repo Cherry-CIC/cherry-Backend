@@ -1,3 +1,4 @@
+import { isSubcategory } from '../../products/validators/listingCategories';
 import { publicationPermitsDisplay } from '../../../shared/utils/publicListing';
 import { FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { firestore } from '../../../shared/config/firebaseConfig';
@@ -107,6 +108,7 @@ const mapUserProduct = (
   const categoryId = safeIdentifier(data.categoryId);
   const charityId = safeIdentifier(data.charityId);
   if (categoryId) product.categoryId = categoryId;
+  if (categoryId && isSubcategory(data.subcategoryId)) product.subcategoryId = data.subcategoryId;
   if (charityId) product.charityId = charityId;
   return product;
 };

@@ -90,6 +90,8 @@ const router = Router();
  *         postageSize:
  *           type: string
  *           minLength: 1
+ *         subcategoryId:
+ *           $ref: '#/components/schemas/SubcategoryId'
  *         categoryId:
  *           type: string
  *         charityId:

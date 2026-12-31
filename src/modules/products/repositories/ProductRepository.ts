@@ -4,6 +4,7 @@ import {
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
 import { publicationPermitsDisplay } from '../../../shared/utils/publicListing';
+import { validateListingCategory } from '../validators/listingCategories';
 import { parseListingEdit } from '../validators/productValidator';
 import type { UpdateProductData } from '../services/ProductService';
 import { firestore } from '../../../shared/config/firebaseConfig';
@@ -109,12 +110,30 @@ export class ProductRepository {
     };
   }
 
+  private async checkCategory(
+    tx: FirebaseFirestore.Transaction,
+    item: Product,
+    confirmation: string | undefined,
+    requireConfirmation: boolean,
+  ): Promise<void> {
+    const category = await tx.get(
+      this.db.collection('categories').doc(item.categoryId),
+    );
+    if (!category.exists)
+      throw new ListingSafetyError(
+        400,
+        'LISTING_INVALID_CATEGORY',
+        'Choose an existing category.',
+      );
+    validateListingCategory(category.data()?.name, item, confirmation, requireConfirmation);
+  }
+
   async update(
     id: string,
     input: UpdateProductData,
     uid: string,
   ): Promise<Product> {
-    const changes = parseListingEdit(input);
+    const { categoryConfirmation, ...changes } = parseListingEdit(input);
     if (changes.product_images) {
       assertOwnedProductImages(changes.product_images, uid);
     }
@@ -158,16 +177,30 @@ export class ProductRepository {
           'LISTING_HAS_SALES',
           'Listings with a purchase history cannot be edited.',
         );
-      if (changes.categoryId) {
-        const category = await tx.get(
-          this.db.collection('categories').doc(changes.categoryId),
+      const moved = !!changes.categoryId && changes.categoryId !== data.categoryId;
+      if (moved && data.subcategoryId && !changes.subcategoryId) {
+        throw new ListingSafetyError(
+          400,
+          'LISTING_INVALID_CATEGORY',
+          'Choose an item type in the new category.',
         );
-        if (!category.exists)
-          throw new ListingSafetyError(
-            400,
-            'LISTING_INVALID_CATEGORY',
-            'Choose an existing category.',
-          );
+      }
+      if (
+        changes.categoryId || changes.subcategoryId ||
+        data.subcategoryId || categoryConfirmation
+      ) {
+        // Inspect the merged state here, after the transaction checks. A
+        // sparse edit must neither clear a restriction nor force a new popup.
+        if (changes.subcategoryId && data.description === undefined) {
+          changes.description ??= '';
+        }
+        const item = { ...data, ...changes } as Product;
+        await this.checkCategory(
+          tx,
+          item,
+          categoryConfirmation,
+          moved || item.subcategoryId !== data.subcategoryId,
+        );
       }
       const updates = {
         ...changes,
@@ -245,6 +278,9 @@ export class ProductRepository {
         return null;
       }
       if (data.status === status) return this.mapToProduct(id, data);
+      if (status === 'active' && data.subcategoryId) {
+        await this.checkCategory(tx, data as Product, undefined, false);
+      }
       const updates = {
         status,
         updatedAt: new Date(),
