@@ -1,3 +1,4 @@
+import { isSubcategory } from '../../modules/products/validators/listingCategories';
 import type { ProductWithDetails } from '../../modules/products/services/ProductService';
 
 /**
@@ -54,6 +55,7 @@ export function publicListing(product: ProductWithDetails): ProductWithDetails {
     description: product.description ?? '',
     userId: product.userId,
     categoryId: product.categoryId,
+    ...(isSubcategory(product.subcategoryId) ? { subcategoryId: product.subcategoryId } : {}),
     charityId: product.charityId,
     postageSize: product.postageSize,
     quality: product.quality,

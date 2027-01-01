@@ -18,6 +18,7 @@ import {
 } from '../controllers/productController';
 import {
   productListQuerySchema,
+  recommendedQuerySchema,
   validateProduct,
   validateProductUpdate,
 } from '../validators/productValidator';
@@ -30,6 +31,13 @@ const router = Router();
 /**
  * @swagger
  * components:
+ *   parameters:
+ *     SubcategoryFilter:
+ *       in: query
+ *       name: subcategoryId
+ *       schema:
+ *         type: string
+ *       description: Requires categoryId. Filter by a branch (fiction) or a single type (fiction/science-fiction). Follow nextCursor while hasMore is true, even for an empty page.
  *   schemas:
  *     Product:
  *       type: object
@@ -51,15 +59,17 @@ const router = Router();
  *         name:
  *           type: string
  *           description: Product name
- *           example: "Smartphone"
+ *           example: "Midi dress"
  *         description:
  *           type: string
  *           description: Product description
- *           example: "Latest smartphone with advanced features"
+ *           example: "Lightweight midi dress"
  *         categoryId:
  *           type: string
  *           description: Reference to Category ID
  *           example: "KUnep4ttFUya4GNKx11T"
+ *         subcategoryId:
+ *           $ref: '#/components/schemas/SubcategoryId'
  *         charityId:
  *           type: string
  *           description: Reference to Charity ID
@@ -71,7 +81,7 @@ const router = Router();
  *         quality:
  *           type: string
  *           description: Product quality rating
- *           example: "Premium"
+ *           example: "GOOD"
  *         size:
  *           type: string
  *           description: Product size
@@ -81,7 +91,7 @@ const router = Router();
  *           items:
  *             type: string
  *           description: Array of product image URLs
- *           example: ["https://example.com/smartphone1.jpg", "https://example.com/smartphone2.jpg"]
+ *           example: ["https://example.com/dress1.jpg", "https://example.com/dress2.jpg"]
  *         donation:
  *           type: number
  *           description: Donation amount
@@ -142,6 +152,7 @@ const router = Router();
  *         schema:
  *           type: string
  *         description: Case-insensitive search across product name, description, size, and quality.
+ *       - $ref: '#/components/parameters/SubcategoryFilter'
  *       - in: query
  *         name: categoryId
  *         schema:
@@ -245,6 +256,7 @@ router.get(
  *         schema:
  *           type: string
  *         description: Case-insensitive search across product name, description, size, and quality.
+ *       - $ref: '#/components/parameters/SubcategoryFilter'
  *       - in: query
  *         name: categoryId
  *         schema:
@@ -409,7 +421,7 @@ router.get(
 router.get(
   '/recommended',
   authMiddleware,
-  validateRequest(productListQuerySchema, 'query'),
+  validateRequest(recommendedQuerySchema, 'query'),
   getRecommendedProducts,
 );
 
@@ -445,6 +457,7 @@ router.get(
  *         schema:
  *           type: string
  *         description: Case-insensitive product search.
+ *       - $ref: '#/components/parameters/SubcategoryFilter'
  *       - in: query
  *         name: categoryId
  *         schema:
@@ -694,13 +707,17 @@ router.get(
  *             properties:
  *               name:
  *                 type: string
- *                 example: "Smartphone"
+ *                 example: "Midi dress"
  *               description:
  *                 type: string
- *                 example: "Latest smartphone with advanced features"
+ *                 example: "Lightweight midi dress"
  *               categoryId:
  *                 type: string
  *                 example: "KUnep4ttFUya4GNKx11T"
+ *               subcategoryId:
+ *                 $ref: '#/components/schemas/SubcategoryId'
+ *               categoryConfirmation:
+ *                 $ref: '#/components/schemas/CategoryConfirmation'
  *               charityId:
  *                 type: string
  *                 example: "z1fLMUjUWlmkJn8y8UhU"
@@ -709,15 +726,16 @@ router.get(
  *                 example: "4bVq7OrLNbLvCvuQ128h"
  *               quality:
  *                 type: string
- *                 example: "Premium"
+ *                 example: "GOOD"
  *               size:
  *                 type: string
+ *                 description: Keep a string for older clients. Use One Size internally where fit does not apply. Keep postageSize separate.
  *                 example: "Medium"
  *               product_images:
  *                 type: array
  *                 items:
  *                   type: string
- *                 example: ["https://example.com/smartphone1.jpg", "https://example.com/smartphone2.jpg"]
+ *                 example: ["https://example.com/dress1.jpg", "https://example.com/dress2.jpg"]
  *               donation:
  *                 type: number
  *                 example: 50.0
@@ -735,10 +753,13 @@ router.get(
  *       201:
  *         description: Product created successfully
  *         content:
- *           text/plain:
+ *           application/json:
  *             schema:
- *               type: string
- *               example: "Product created"
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, enum: [true] }
+ *                 data:
+ *                   $ref: '#/components/schemas/Product'
  *       400:
  *         description: Validation error
  *         content:
@@ -959,6 +980,7 @@ router.delete('/:id', authMiddleware, validateProductId, deleteProduct);
  *         name: search
  *         schema:
  *           type: string
+ *       - $ref: '#/components/parameters/SubcategoryFilter'
  *       - in: query
  *         name: categoryId
  *         schema:
@@ -1048,6 +1070,7 @@ router.delete('/:id', authMiddleware, validateProductId, deleteProduct);
  *         name: search
  *         schema:
  *           type: string
+ *       - $ref: '#/components/parameters/SubcategoryFilter'
  *       - in: query
  *         name: categoryId
  *         schema:

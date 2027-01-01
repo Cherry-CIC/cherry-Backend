@@ -165,3 +165,62 @@ describe('Marketplace category search pagination', () => {
       .rejects.toThrow('Invalid cursor');
   });
 });
+
+describe('Subcategory browsing', () => {
+  const query = { categoryId: 'books', subcategoryId: 'fiction' };
+  const fiction = { categoryId: 'books', subcategoryId: 'fiction/science-fiction' };
+
+  it('includes unclassified items only at the parent, respecting visibility and filters', async () => {
+    const { service } = database([
+      listing('legacy', 9, { categoryId: 'books' }),
+      listing('other', 8, { categoryId: 'books', subcategoryId: 'non-fiction/history' }),
+      listing('hidden', 7, { ...fiction, visibility: 'private' }),
+      listing('fantasy', 6, { ...fiction, subcategoryId: 'fiction/fantasy', price: 3 }),
+      listing('alien', 5, { ...fiction, price: 10 }),
+      listing('other-parent', 4, { ...fiction, categoryId: 'other' }),
+    ]);
+    const ids = async (filters: object) =>
+      (await service.getPaginatedProductsWithDetails(filters)).items.map((product) => product.id);
+    expect(await ids({ categoryId: 'books' })).toEqual(['legacy', 'other', 'fantasy', 'alien']);
+    expect(await ids(query)).toEqual(['fantasy', 'alien']);
+    expect(await ids({ ...query, minPrice: 4 })).toEqual(['alien']);
+    expect(await ids(fiction)).toEqual(['alien']);
+  });
+
+  it('continues past an empty page and binds the cursor to the selected branch', async () => {
+    const { service, reads } = database([
+      ...Array.from({ length: 10 }, (_, i) => listing('old' + i, i + 2, { categoryId: 'books' })),
+      listing('match', 1, fiction),
+    ]);
+    const first = await service.getPaginatedProducts({ ...query, limit: 1 });
+    expect(first.items).toEqual([]);
+    expect(first.hasMore).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(10);
+    const cursor = first.nextCursor!;
+    await expect(service.getPaginatedProducts({ ...fiction, cursor })).rejects.toThrow('Invalid cursor');
+    const next = await service.getPaginatedProducts({ ...query, cursor });
+    expect(next.items.map(({ id }) => id)).toEqual(['match']);
+    expect(next.hasMore).toBe(false);
+  });
+
+  it('keeps the last matching liked item when earlier pages contain non-matches', async () => {
+    const { repository } = database([]);
+    const likes = ['one', 'legacy', 'two', 'three'].map((id, i) => ({
+      id, productId: id, createdAt: new Date(10000 - i),
+    }));
+    const getLikedProductsPage = jest.fn()
+      .mockResolvedValueOnce({ likes: likes.slice(0, 2), hasMore: true })
+      .mockResolvedValueOnce({ likes: likes.slice(2), hasMore: false })
+      .mockResolvedValueOnce({ likes: likes.slice(3), hasMore: false });
+    jest.spyOn(repository, 'getById').mockImplementation(async (id) =>
+      ({ id, ...fiction, subcategoryId: id === 'legacy' ? undefined : fiction.subcategoryId } as any));
+    const service = new ProductService(repository, { getLikedProductsPage } as any, {} as any, {} as any, {} as any);
+    const get = (cursor?: string) => service.getPaginatedLikedProductsByUserId('user', { ...query, limit: 2, cursor });
+    const first = await get();
+    expect(first.items.map(({ id }) => id)).toEqual(['one', 'two']);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await get(first.nextCursor!);
+    expect(second.items.map(({ id }) => id)).toEqual(['three']);
+    expect(getLikedProductsPage.mock.calls[2][2].id).toBe('two');
+  });
+});

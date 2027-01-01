@@ -1,3 +1,4 @@
+import { isSubcategory, validateListingCategory } from '../validators/listingCategories';
 import { parseListingEdit } from '../validators/productValidator';
 import {
   assertOwner,
@@ -84,12 +85,13 @@ export class ProductService {
     const cursor = this.decodeLikedCursor(query.cursor, query);
     const items: Product[] = [];
     let pageCursor = cursor;
-    let hasMore = false;
+    let scanned = 0;
+    const scanLimit = Math.min(limit * MAX_PRODUCT_SCAN_PAGES, MAX_PRODUCT_SCAN_ITEMS);
 
     do {
       const page = await this.productLikeRepo.getLikedProductsPage(
         userId,
-        limit,
+        query.subcategoryId ? Math.min(limit, scanLimit - scanned) : limit,
         pageCursor,
       );
 
@@ -110,6 +112,8 @@ export class ProductService {
             ).length > 0,
         );
 
+      // A filtered page can fill halfway through the final batch of likes.
+      const hasMore = page.hasMore || items.length + matchedEntries.length > limit;
       let lastReturnedLike: ProductLikeCursor | null = null;
       for (const entry of matchedEntries) {
         if (items.length < limit) {
@@ -126,19 +130,18 @@ export class ProductService {
           items,
           limit,
           nextCursor:
-            page.hasMore && lastReturnedLike
+            hasMore && lastReturnedLike
               ? this.encodeLikedCursor(
                   lastReturnedLike.createdAt,
                   lastReturnedLike.id,
                   query,
                 )
               : null,
-          hasMore: page.hasMore,
+          hasMore,
         };
       }
 
       if (!page.likes.length || !page.hasMore) {
-        hasMore = false;
         break;
       }
 
@@ -147,14 +150,22 @@ export class ProductService {
         createdAt: lastLike.createdAt,
         id: lastLike.id,
       };
-      hasMore = true;
+      scanned += page.likes.length;
+      if (query.subcategoryId && scanned >= scanLimit) {
+        return {
+          items,
+          limit,
+          hasMore: true,
+          nextCursor: this.encodeLikedCursor(lastLike.createdAt, lastLike.id, query),
+        };
+      }
     } while (items.length < limit);
 
     return {
       items,
       limit,
       nextCursor: null,
-      hasMore,
+      hasMore: false,
     };
   }
 
@@ -180,14 +191,17 @@ export class ProductService {
   async createProduct(
     data: CreateProductData & { userId: string },
   ): Promise<Product> {
-    // Validate that category and charity exist
-    await this.validateReferences(
+    const category = await this.validateReferences(
       data.categoryId,
       data.charityId,
       data.postageSize,
     );
+    const { categoryConfirmation, ...listing } = data;
+    validateListingCategory(category.name, listing, categoryConfirmation);
     const product: Product = {
-      ...data,
+      ...listing,
+      // Older Flutter clients decode description as a non-nullable string.
+      ...(listing.subcategoryId ? { description: listing.description ?? '' } : {}),
       likes: data.likes || 0,
       status: this.statusForStock(data.number),
       createdAt: new Date(),
@@ -507,17 +521,18 @@ export class ProductService {
     categoryId: string,
     charityId: string,
     postageSize: string,
-  ): Promise<void> {
-    await Promise.all([
+  ): Promise<Category> {
+    const [category] = await Promise.all([
       this.validateCategoryAndCharity(categoryId, charityId),
       this.validatePostageSize(postageSize),
     ]);
+    return category;
   }
 
   private async validateCategoryAndCharity(
     categoryId: string,
     charityId: string,
-  ): Promise<void> {
+  ): Promise<Category> {
     const [category, charity] = await Promise.all([
       this.categoryRepo.getById(categoryId),
       this.charityRepo.getById(charityId),
@@ -530,6 +545,7 @@ export class ProductService {
     if (!charity) {
       throw new Error('Charity not found');
     }
+    return category;
   }
 
   private async validatePostageSize(postageSizeId: string): Promise<void> {
@@ -645,10 +661,17 @@ export class ProductService {
     let scannedPages = 0;
     let scannedProducts = 0;
 
+    // Reuse the existing parent (or seller) index. Apply the full filter set
+    // in the bounded scan so combinations need no extra composite indexes.
+    const filters = normalizedQuery.subcategoryId
+      ? normalizedQuery.userId
+        ? { userId: normalizedQuery.userId }
+        : { categoryId: normalizedQuery.categoryId }
+      : normalizedQuery;
     do {
       const page = options.publicOnly
-        ? await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor, true)
-        : await this.productRepo.getPageByFilters(normalizedQuery, limit, pageCursor);
+        ? await this.productRepo.getPageByFilters(filters, limit, pageCursor, true)
+        : await this.productRepo.getPageByFilters(filters, limit, pageCursor);
       scannedPages += 1;
       scannedProducts += page.items.length;
 
@@ -771,6 +794,15 @@ export class ProductService {
       }
 
       if (query.categoryId && product.categoryId !== query.categoryId) {
+        return false;
+      }
+
+      if (
+        query.subcategoryId &&
+        (!isSubcategory(product.subcategoryId) ||
+          (product.subcategoryId !== query.subcategoryId &&
+           !product.subcategoryId.startsWith(query.subcategoryId + '/')))
+      ) {
         return false;
       }
 
@@ -1020,6 +1052,7 @@ export class ProductService {
     return JSON.stringify({
       search: query.search?.trim().toLowerCase() || '',
       categoryId: query.categoryId || '',
+      subcategoryId: query.subcategoryId,
       charityId: query.charityId || '',
       size: query.size || '',
       quality: query.quality || '',
@@ -1041,6 +1074,8 @@ export interface CreateProductData {
   name: string;
   description?: string;
   categoryId: string;
+  subcategoryId?: string;
+  categoryConfirmation?: string;
   charityId: string;
   postageSize: string;
   quality: string;
@@ -1056,12 +1091,15 @@ export interface UpdateProductData {
   name?: string;
   description?: string;
   categoryId?: string;
+  subcategoryId?: string;
+  categoryConfirmation?: string;
   quality?: string;
   size?: string;
   product_images?: string[];
 }
 
 export interface ProductListQuery extends ProductListFilters {
+  subcategoryId?: string;
   limit?: number;
   cursor?: string;
   search?: string;

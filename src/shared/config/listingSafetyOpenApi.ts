@@ -1,9 +1,20 @@
 import {
   LISTING_QUALITIES,
-  LISTING_SIZES,
-} from '../../modules/products/validators/productValidator';
+  confirmations,
+} from '../../modules/products/validators/listingCategories';
 
 export const listingSafetySchemas = {
+  SubcategoryId: {
+    type: 'string',
+    example: 'dresses/midi',
+    description: 'Approved branch/type within categoryId. Omit for legacy listings. Supply a new type when moving a classified listing to another department. Bundles require a description and stock of one.',
+  },
+  CategoryConfirmation: {
+    type: 'string',
+    writeOnly: true,
+    enum: confirmations,
+    description: 'Required on creation or entry into a restricted type. Use new-only for hygiene items (NEW with a photo of tags or sealed packaging), non-electronic for toys, complete for games and puzzles, working-audio for music, working-video for films and video games, or bric-a-brac for approved household items. Omit for other types. Never returned.',
+  },
   ListingEdit: {
     type: 'object',
     additionalProperties: false,
@@ -20,8 +31,13 @@ export const listingSafetySchemas = {
         type: 'string',
         description: 'Existing category document ID.',
       },
+      subcategoryId: { $ref: '#/components/schemas/SubcategoryId' },
+      categoryConfirmation: { $ref: '#/components/schemas/CategoryConfirmation' },
       quality: { type: 'string', enum: LISTING_QUALITIES },
-      size: { type: 'string', enum: LISTING_SIZES },
+      size: {
+        type: 'string', minLength: 1, maxLength: 64, example: 'UK 4',
+        description: 'Printed size or range. For No size label include measurements in the description.',
+      },
       product_images: {
         type: 'array',
         minItems: 1,

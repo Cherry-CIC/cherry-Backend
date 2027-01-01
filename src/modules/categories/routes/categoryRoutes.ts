@@ -1,3 +1,5 @@
+import { authMiddleware } from '../../../shared/middleware/authMiddleWare';
+import { adminMiddleware } from '../../../shared/middleware/adminMiddleware';
 import { Router } from 'express';
 import {
     getAllCategories,
@@ -58,6 +60,7 @@ const router = Router();
  * @swagger
  * /api/categories:
  *   get:
+ *     security: []
  *     summary: Get all categories
  *     tags: [Categories]
  *     responses:
@@ -83,6 +86,7 @@ router.get('/', getAllCategories);
  * @swagger
  * /api/categories/{id}:
  *   get:
+ *     security: []
  *     summary: Get a category by ID
  *     tags: [Categories]
  *     parameters:
@@ -117,6 +121,8 @@ router.get('/:id', validateCategoryId, getCategoryById);
  *   post:
  *     summary: Create a new category
  *     tags: [Categories]
+ *     security:
+ *       - bearerAuth: []
  *     requestBody:
  *       required: true
  *       content:
@@ -133,9 +139,13 @@ router.get('/:id', validateCategoryId, getCategoryById);
  *                 type: string
  *                 format: uri
  *             example:
- *               name: "Electronics"
- *               imageUrl: "https://example.com/electronics.jpg"
+ *               name: "Books"
+ *               imageUrl: "https://example.com/books.jpg"
  *     responses:
+ *       401:
+ *         description: Sign in required
+ *       403:
+ *         description: Administrator access required
  *       201:
  *         description: Category created successfully
  *         content:
@@ -152,7 +162,7 @@ router.get('/:id', validateCategoryId, getCategoryById);
  *       400:
  *         description: Validation error
  */
-router.post('/', validateCategory, createCategory);
+router.post('/', authMiddleware, adminMiddleware, validateCategory, createCategory);
 
 /**
  * @swagger
@@ -160,6 +170,8 @@ router.post('/', validateCategory, createCategory);
  *   put:
  *     summary: Update a category
  *     tags: [Categories]
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: id
@@ -180,9 +192,13 @@ router.post('/', validateCategory, createCategory);
  *                 type: string
  *                 format: uri
  *             example:
- *               name: "Updated Electronics"
- *               imageUrl: "https://example.com/updated-electronics.jpg"
+ *               name: "Updated Books"
+ *               imageUrl: "https://example.com/updated-books.jpg"
  *     responses:
+ *       401:
+ *         description: Sign in required
+ *       403:
+ *         description: Administrator access required
  *       200:
  *         description: Category updated successfully
  *         content:
@@ -201,7 +217,7 @@ router.post('/', validateCategory, createCategory);
  *       400:
  *         description: Validation error
  */
-router.put('/:id', validateCategoryId, validateCategoryUpdate, updateCategory);
+router.put('/:id', authMiddleware, adminMiddleware, validateCategoryId, validateCategoryUpdate, updateCategory);
 
 /**
  * @swagger
@@ -209,6 +225,8 @@ router.put('/:id', validateCategoryId, validateCategoryUpdate, updateCategory);
  *   delete:
  *     summary: Delete a category
  *     tags: [Categories]
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: id
@@ -217,6 +235,10 @@ router.put('/:id', validateCategoryId, validateCategoryUpdate, updateCategory);
  *         required: true
  *         description: The category ID
  *     responses:
+ *       401:
+ *         description: Sign in required
+ *       403:
+ *         description: Administrator access required
  *       200:
  *         description: Category deleted successfully
  *         content:
@@ -233,6 +255,6 @@ router.put('/:id', validateCategoryId, validateCategoryUpdate, updateCategory);
  *       404:
  *         description: Category not found
  */
-router.delete('/:id', validateCategoryId, deleteCategory);
+router.delete('/:id', authMiddleware, adminMiddleware, validateCategoryId, deleteCategory);
 
 export default router;

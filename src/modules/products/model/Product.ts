@@ -7,6 +7,7 @@ export interface Product {
   name: string;
   description?: string;
   categoryId: string;
+  subcategoryId?: string;
   charityId: string;
   postageSize?: string;
   userId: string;
