@@ -215,15 +215,20 @@ function invalid(message: string): never {
   throw new ListingSafetyError(400, 'LISTING_VALIDATION_FAILED', message);
 }
 
+export function validateListingDepartment(categoryName: string): string {
+  const parent = typeof categoryName === 'string' ? categoryName.trim().toLowerCase() : '';
+  if (parent === 'electronics') invalid('Electronics cannot be listed.');
+  return parent;
+}
+
 export function validateListingCategory(
   categoryName: string,
   item: Listing,
   confirmation?: string,
   requireConfirmation = true,
 ): void {
-  const parent = typeof categoryName === 'string' ? categoryName.trim().toLowerCase() : '';
+  const parent = validateListingDepartment(categoryName);
   const id = item.subcategoryId;
-  if (parent === 'electronics') invalid('Electronics cannot be listed.');
   if (id === undefined) {
     // Older apps send only an existing department. New departments have no
     // legacy listings and must never offer an unrestricted parent option.

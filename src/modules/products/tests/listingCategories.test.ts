@@ -80,6 +80,15 @@ it('requires the parent filter and rejects partial or unrecognised paths', () =>
   expect(query('fiction', 'books')).toBeUndefined();
 });
 
+it('distinguishes an unknown subcategory from an invalid price range', () => {
+  const error = (subcategoryId: string, minPrice: number, maxPrice: number) =>
+    productListQuerySchema.validate({ categoryId: 'books', subcategoryId, minPrice, maxPrice })
+      .error?.details[0].message;
+  expect(error('fiction/unknown', 1, 2)).toBe('"subcategoryId" must be a recognised branch or item type');
+  expect(error('fiction', 2, 1)).toBe('"minPrice" cannot be greater than "maxPrice"');
+  expect(error('fiction', 1, 2)).toBeUndefined();
+});
+
 it.each([
   ['Women', 'sportswear/sports-bras', 'new-only'],
   ['Men', 'underwear/boxers', 'new-only'],
@@ -154,17 +163,26 @@ it('validates on create without writing or exposing the confirmation', async () 
 });
 
 // Exercise the transaction against its current document, including partial updates.
-function repository(stored: object) {
+function repository(stored: object, category: string | null = 'Women', retryWith?: object) {
   const tx = {
     get: jest.fn(async (collection) => {
       if (collection === 'orders') return { docs: [] };
-      return { exists: true, data: () => (collection === 'categories' ? { name: 'Women' } : stored) };
+      if (collection === 'categories') {
+        return { exists: category !== null, data: () => ({ name: category }) };
+      }
+      return { exists: true, data: () => stored };
     }),
     update: jest.fn(),
   };
   const repo = new ProductRepository({
     collection: (name: string) => ({ doc: () => name, where: () => name }),
-    runTransaction: (run: (transaction: unknown) => unknown) => run(tx),
+    runTransaction: async (run: (transaction: unknown) => unknown) => {
+      if (retryWith) {
+        await run(tx); // Discard the first attempt, then read the concurrent edit.
+        stored = retryWith;
+      }
+      return run(tx);
+    },
   } as unknown as FirebaseFirestore.Firestore);
   return { repo, tx };
 }
@@ -180,6 +198,50 @@ it('preserves legacy size and requires confirmation on voluntary reclassificatio
   expect(moved).toMatchObject({ ...socks, description: '' });
   expect(tx.update.mock.calls[1][1]).not.toHaveProperty('categoryConfirmation');
 });
+
+it.each([undefined, 'Seller supplied', ''])('retries reclassification with requested description %j', async (description) => {
+  const original = { ...legacy, userId: 'seller', status: 'active', description: undefined };
+  const latest = { ...original, description: 'Concurrent edit' };
+  const { repo, tx } = repository(original, 'Women', latest);
+  const edit = { subcategoryId: 'tops/t-shirts', ...(description === undefined ? {} : { description }) };
+  const result = await repo.update('id', edit, 'seller');
+  expect(tx.update).toHaveBeenCalledTimes(2);
+  expect(tx.update.mock.calls[0][1].description).toBe(description ?? '');
+  expect(tx.update.mock.calls[1][1].description).toBe(description);
+  expect(result.description).toBe(description ?? latest.description);
+});
+
+const unlisted = { ...legacy, userId: 'seller', status: 'unlisted' };
+
+it('blocks relisting Electronics even without a subcategory', async () => {
+  const { repo, tx } = repository(unlisted, ' ELECTRONICS ');
+  await expect(repo.changeAvailability('id', 'seller', 'active')).rejects.toThrow('Electronics cannot be listed.');
+  expect(tx.update).not.toHaveBeenCalled();
+});
+
+it.each([null, '  '])('keeps a listing unlisted if its parent is missing or unnamed (%j)', async (name) => {
+  const { repo, tx } = repository(unlisted, name);
+  await expect(repo.changeAvailability('id', 'seller', 'active')).rejects.toMatchObject({
+    code: 'LISTING_INVALID_CATEGORY',
+  });
+  expect(tx.update).not.toHaveBeenCalled();
+});
+
+it('still lets sellers unlist items without a category check', async () => {
+  const { repo, tx } = repository({ ...unlisted, status: 'active' }, null);
+  await expect(repo.changeAvailability('id', 'seller', 'unlisted')).resolves.toMatchObject(unlisted);
+  expect(tx.get).not.toHaveBeenCalledWith('categories');
+});
+
+it.each(['Women', 'Board Games', 'Vinyl & Disk', 'Bric-a-brac', 'Film & games', 'Toys & games', 'Music'])(
+  'preserves parent-only %s listings on relist',
+  async (name) => {
+    const { repo } = repository(unlisted, name);
+    const result = await repo.changeAvailability('id', 'seller', 'active');
+    expect(result).toMatchObject({ ...unlisted, status: 'active' });
+    expect(result).not.toHaveProperty('subcategoryId');
+  },
+);
 
 it('prevents bypass via a sparse edit, parent change or relist', async () => {
   const { repo, tx } = repository({ ...item, status: 'active' });

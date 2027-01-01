@@ -4,7 +4,10 @@ import {
   ListingSafetyError,
 } from '../../../shared/utils/listingSafety';
 import { publicationPermitsDisplay } from '../../../shared/utils/publicListing';
-import { validateListingCategory } from '../validators/listingCategories';
+import {
+  validateListingCategory,
+  validateListingDepartment,
+} from '../validators/listingCategories';
 import { parseListingEdit } from '../validators/productValidator';
 import type { UpdateProductData } from '../services/ProductService';
 import { firestore } from '../../../shared/config/firebaseConfig';
@@ -110,22 +113,22 @@ export class ProductRepository {
     };
   }
 
-  private async checkCategory(
+  private async getCategoryName(
     tx: FirebaseFirestore.Transaction,
-    item: Product,
-    confirmation: string | undefined,
-    requireConfirmation: boolean,
-  ): Promise<void> {
-    const category = await tx.get(
-      this.db.collection('categories').doc(item.categoryId),
-    );
-    if (!category.exists)
+    categoryId: string,
+  ): Promise<string> {
+    const category =
+      typeof categoryId === 'string' && categoryId.trim() && !categoryId.includes('/')
+        ? await tx.get(this.db.collection('categories').doc(categoryId))
+        : undefined;
+    const name = category?.exists ? category.data()?.name : undefined;
+    if (typeof name !== 'string' || !name.trim())
       throw new ListingSafetyError(
         400,
         'LISTING_INVALID_CATEGORY',
         'Choose an existing category.',
       );
-    validateListingCategory(category.data()?.name, item, confirmation, requireConfirmation);
+    return name;
   }
 
   async update(
@@ -133,9 +136,9 @@ export class ProductRepository {
     input: UpdateProductData,
     uid: string,
   ): Promise<Product> {
-    const { categoryConfirmation, ...changes } = parseListingEdit(input);
-    if (changes.product_images) {
-      assertOwnedProductImages(changes.product_images, uid);
+    const edit = parseListingEdit(input);
+    if (edit.product_images) {
+      assertOwnedProductImages(edit.product_images, uid);
     }
     const ref = this.db.collection(this.collectionName).doc(id);
     return this.db.runTransaction(async (tx) => {
@@ -177,6 +180,8 @@ export class ProductRepository {
           'LISTING_HAS_SALES',
           'Listings with a purchase history cannot be edited.',
         );
+      // Firestore may retry with a newer description. Apply defaults to this attempt only.
+      const { categoryConfirmation, ...changes } = edit;
       const moved = !!changes.categoryId && changes.categoryId !== data.categoryId;
       if (moved && data.subcategoryId && !changes.subcategoryId) {
         throw new ListingSafetyError(
@@ -195,8 +200,8 @@ export class ProductRepository {
           changes.description ??= '';
         }
         const item = { ...data, ...changes } as Product;
-        await this.checkCategory(
-          tx,
+        validateListingCategory(
+          await this.getCategoryName(tx, item.categoryId),
           item,
           categoryConfirmation,
           moved || item.subcategoryId !== data.subcategoryId,
@@ -278,8 +283,14 @@ export class ProductRepository {
         return null;
       }
       if (data.status === status) return this.mapToProduct(id, data);
-      if (status === 'active' && data.subcategoryId) {
-        await this.checkCategory(tx, data as Product, undefined, false);
+      if (status === 'active') {
+        const name = await this.getCategoryName(tx, data.categoryId);
+        if (data.subcategoryId) {
+          validateListingCategory(name, data as Product, undefined, false);
+        } else {
+          // Older listings still need the department check, but have no item type to validate.
+          validateListingDepartment(name);
+        }
       }
       const updates = {
         status,

@@ -140,9 +140,13 @@ export const productListQuerySchema = Joi.object({
   cursor: Joi.string().base64().empty('').optional(),
   search: Joi.string().trim().max(100).optional(),
   categoryId: Joi.string().trim().optional(),
-  subcategoryId: Joi.string().custom((value, helpers) =>
-    isSubcategoryFilter(value) ? value : helpers.error('any.invalid'),
-  ),
+  subcategoryId: Joi.string()
+    .custom((value, helpers) =>
+      isSubcategoryFilter(value) ? value : helpers.error('any.invalid'),
+    )
+    .messages({
+      'any.invalid': '"subcategoryId" must be a recognised branch or item type',
+    }),
   charityId: Joi.string().trim().optional(),
   size: Joi.string().trim().optional(),
   quality: Joi.string().trim().optional(),
